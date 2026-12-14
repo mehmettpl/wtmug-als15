@@ -20,8 +20,10 @@
   p { color: #aaa; font-size: 14px; }
   .btn { background: #e94560; color: #fff; border: none; padding: 14px 26px;
     border-radius: 10px; font-size: 17px; font-weight: 600; cursor: pointer;
-    min-width: 240px; transition: transform .08s, filter .15s; box-shadow: 0 4px 12px rgba(233,69,96,0.3); }
+    min-width: 240px; transition: transform .08s, filter .15s;
+    box-shadow: 0 4px 12px rgba(233,69,96,0.3); }
   .btn:active { transform: scale(0.97); filter: brightness(0.9); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn.secondary { background: #0f3460; box-shadow: 0 4px 12px rgba(15,52,96,0.3); }
   .btn.ghost { background: #444; box-shadow: none; }
   .status { margin-top: 10px; font-size: 13px; color: #bbb; min-height: 18px; }
@@ -41,9 +43,11 @@
   .hud { position: fixed; bottom: 10px; left: 10px; right: 10px;
     display: flex; justify-content: space-between; align-items: center;
     font-size: 11px; color: #777; z-index: 5; pointer-events: none;
-    font-family: monospace; }
+    font-family: monospace; gap: 8px; }
   .hud button { pointer-events: auto; background: #333; color: #fff;
-    border: none; padding: 6px 12px; border-radius: 6px; font-size: 12px; cursor: pointer; }
+    border: none; padding: 6px 12px; border-radius: 6px; font-size: 12px;
+    cursor: pointer; margin-left: 4px; }
+  .hud button:active { background: #555; }
   .toast { position: fixed; top: 45%; left: 50%; transform: translate(-50%,-50%) scale(0.9);
     background: rgba(233,69,96,0.95); padding: 16px 32px; border-radius: 12px;
     font-size: 22px; font-weight: 700; z-index: 20; opacity: 0;
@@ -66,7 +70,10 @@
 <div id="hud" class="hud hidden">
   <span id="hudTilt">Eğim: 0.00</span>
   <span id="hudStatus">Hazır</span>
-  <span><button id="btnCalib">Kalibre</button></span>
+  <span>
+    <button id="btnCalib">Kalibre</button>
+    <button id="btnInvert">↔️ Ters Çevir</button>
+  </span>
 </div>
 
 <div id="toast" class="toast"></div>
@@ -91,7 +98,7 @@
   <div id="statusText" class="status"></div>
 </div>
 
-<!-- ODA KURMA EKRANI -->
+<!-- ODA KURMA -->
 <div id="hostScreen" class="overlay hidden">
   <h2>Oda Kodu</h2>
   <p>2. oyuncu bu QR kodu okutsun</p>
@@ -100,7 +107,7 @@
   <button class="btn ghost" id="btnCancelHost">İptal</button>
 </div>
 
-<!-- ODAYA KATILMA EKRANI -->
+<!-- ODAYA KATILMA -->
 <div id="joinScreen" class="overlay hidden">
   <h2>QR Kodu Okut</h2>
   <p>1. oyuncunun ekranındaki kodu tarayın</p>
@@ -113,7 +120,7 @@
   <button class="btn ghost" id="btnBackFromJoin">← Geri</button>
 </div>
 
-<!-- KALİBRASYON EKRANI -->
+<!-- KALİBRASYON -->
 <div id="calibrationScreen" class="overlay hidden">
   <h2 id="calibTitle">Hazır mısın?</h2>
   <p id="calibText">Telefonu yatay tutun, raketi kontrol etmek için sola/sağa yatırın. Vuruş için telefonu aniden ileri itin.</p>
@@ -148,10 +155,17 @@ const S = {
   running: false,
   score: { p1: 0, p2: 0 },
   target: 11,
-  ball: { x:0, y:0, z:0, vx:0, vy:0, vz:0, active:false },
+  ball: { x:0, y:0.2, z:0, vx:0, vy:0, vz:0, active:false },
   paddle: { x:0, targetX:0, tilt:0, swing:0 },
   oppPaddle: { x:0, swing:0 },
-  sensor: { active:false, zeroTilt:0, lastZ:0, calibrated:false },
+  sensor: {
+    active: false,
+    zeroTilt: 0,
+    lastZ: 0,
+    calibrated: false,
+    tilt: 0,
+    invert: false          // ↔️ Ters Çevir butonu için
+  },
   peer: null,
   conn: null,
   isHost: false,
@@ -215,15 +229,32 @@ function toast(msg, ms=1400) {
 }
 
 // ============================================================
-// SENSÖRLER
+// SENSÖRLER — EKSEN DÜZELTİLMİŞ SÜRÜM
 // ============================================================
 function getRawTilt(e) {
-  const angle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
-  if (Math.abs(angle) === 90) {
-    // Yatay modda beta sola-sağa yatış
-    return angle === 90 ? -e.beta : e.beta;
+  const angle = (screen.orientation && typeof screen.orientation.angle === 'number')
+             ? screen.orientation.angle
+             : (window.orientation || 0);
+  // 0-359 aralığına normalize et (eski tarayıcılarda -90 gelir → 270)
+  const normAngle = ((angle % 360) + 360) % 360;
+
+  let tilt = 0;
+  if (normAngle === 90) {
+    // Landscape-primary — sağa yatırınca pozitif beta
+    tilt = (e.beta || 0);
+  } else if (normAngle === 270) {
+    // Landscape-secondary — sağa yatırınca negatif beta
+    tilt = -(e.beta || 0);
+  } else if (normAngle === 180) {
+    // Ters portre
+    tilt = -(e.gamma || 0);
+  } else {
+    // Portre
+    tilt = (e.gamma || 0);
   }
-  return e.gamma;
+
+  // Kullanıcı runtime'da ters çevirebilir
+  return S.sensor.invert ? -tilt : tilt;
 }
 
 function onOrient(e) {
@@ -247,7 +278,6 @@ function onMotion(e) {
   if (!acc || acc.z == null) return;
   const dz = acc.z - S.sensor.lastZ;
   S.sensor.lastZ = acc.z;
-  // Ani ileri itme → vuruş
   if (dz < -6 && S.running && S.ball.active) {
     doHit();
   }
@@ -284,18 +314,17 @@ function fallbackControls(reason) {
   S.useSensors = false;
   S.sensor.active = false;
   document.getElementById('hudStatus').textContent = 'Fare/Dokunmatik';
-  if (reason) document.getElementById('calibStatus').textContent = reason + ' → fare/dokunmatik yedek aktif.';
+  if (reason) document.getElementById('calibStatus').textContent =
+    reason + ' → fare/dokunmatik yedek aktif.';
 
-  // Hareket
   const move = (clientX) => {
     const r = canvas.getBoundingClientRect();
-    const nx = (clientX - r.left) / r.width; // 0..1
+    const nx = (clientX - r.left) / r.width;
     S.paddle.targetX = nx * 2 - 1;
     S.paddle.tilt = S.paddle.targetX;
   };
   canvas.addEventListener('mousemove', e => move(e.clientX));
   canvas.addEventListener('touchmove', e => { e.preventDefault(); move(e.touches[0].clientX); }, { passive:false });
-  // Vuruş
   canvas.addEventListener('mousedown', () => doHit());
   canvas.addEventListener('touchstart', e => { e.preventDefault(); doHit(); }, { passive:false });
 }
@@ -307,6 +336,11 @@ function recalibrate() {
   }
 }
 document.getElementById('btnCalib').addEventListener('click', recalibrate);
+
+document.getElementById('btnInvert').addEventListener('click', () => {
+  S.sensor.invert = !S.sensor.invert;
+  toast(S.sensor.invert ? 'Eksen ters çevrildi' : 'Eksen normale döndü', 900);
+});
 
 // ============================================================
 // OYUN MANTIĞI
@@ -323,10 +357,11 @@ function startGame() {
 }
 
 function resetBall() {
-  S.ball.x = 0; S.ball.y = 0.15; S.ball.z = 0;
+  S.ball.x = 0;
+  S.ball.y = 0.2;
+  S.ball.z = 0;
   S.ball.vx = 0; S.ball.vy = 0; S.ball.vz = 0;
   S.ball.active = false;
-  // Otomatik servis (KRİTİK DÜZELTME)
   setTimeout(() => {
     if (S.running && !S.ball.active) serveBall();
   }, 900);
@@ -335,10 +370,9 @@ function resetBall() {
 function serveBall() {
   if (S.ball.active || !S.running) return;
   S.ball.active = true;
-  // Rastgele yön: oyuncuya veya rakibe doğru
   const toPlayer = Math.random() < 0.5;
   S.ball.vz = (toPlayer ? -1 : 1) * 1.8;
-  S.ball.vy = 0.3;
+  S.ball.vy = 0.35;
   S.ball.vx = (Math.random() - 0.5) * 0.4;
   playSound('hit');
 }
@@ -346,10 +380,7 @@ function serveBall() {
 function updatePhysics(dt) {
   if (!S.ball.active) return;
 
-  // Yerçekimi
   S.ball.vy -= 2.2 * dt;
-
-  // Konum
   S.ball.x += S.ball.vx * dt;
   S.ball.y += S.ball.vy * dt;
   S.ball.z += S.ball.vz * dt;
@@ -368,14 +399,14 @@ function updatePhysics(dt) {
     playSound('bounce');
   }
 
-  // Top oyuncunun arkasına geçti
+  // Oyuncunun arkasına geçti
   if (S.ball.z < -1.05) {
     const dx = Math.abs(S.ball.x - S.paddle.x);
     if (dx < 0.4) toast('Geç Kaldın!', 1200);
     opponentScored();
     return;
   }
-  // Top rakibin arkasına geçti
+  // Rakibin arkasına geçti
   if (S.ball.z > 1.05) {
     playerScored();
     return;
@@ -387,12 +418,10 @@ function doHit() {
   const now = performance.now();
   if (now - S.lastHit < 320) return;
 
-  // --- KONUK OYUNCU: vuruşu host'a gönder ---
+  // KONUK: vuruşu host'a yolla
   if (S.mode === 'p2p' && !S.isHost) {
-    // Top bizim tarafımızda mı? (host dünyasında z > 0)
     if (S.ball.z > 0.55 && S.ball.z < 1.05) {
       S.lastHit = now;
-      // Yerel görünümde raket X'i ters çevir (aynalama)
       if (S.conn && S.conn.open) {
         S.conn.send({
           type: 'guestHit',
@@ -407,7 +436,7 @@ function doHit() {
     return;
   }
 
-  // --- HOST veya TEK OYUNCU: yerel vuruş ---
+  // HOST veya TEK OYUNCU
   if (S.ball.z > -1.0 && S.ball.z < -0.5) {
     const dx = Math.abs(S.ball.x - S.paddle.x);
     if (dx > 0.4) {
@@ -426,30 +455,24 @@ function doHit() {
 }
 
 function applyHit(tilt) {
-  S.ball.vz = 2.0 + Math.abs(tilt) * 0.6;   // Karşıya gönder
-  S.ball.vx = tilt * 1.0;                    // Yön
-  S.ball.vy = 0.5;                           // Hafif yukarı
+  S.ball.vz = 2.0 + Math.abs(tilt) * 0.6;
+  S.ball.vx = tilt * 1.0;
+  S.ball.vy = 0.5;
 }
 
 function updateBot(dt) {
   if (!S.ball.active) return;
-  // Bot raket X'i topu yumuşak takip eder (biraz hata payı ile)
   const target = S.ball.x * 0.85;
   S.oppPaddle.x += (target - S.oppPaddle.x) * 3 * dt;
 
-  // Bot vuruşu — top bot tarafına gelince
   if (S.ball.vz > 0 && S.ball.z > 0.45 && S.ball.z < 0.95) {
     const dx = Math.abs(S.ball.x - S.oppPaddle.x);
     if (dx < 0.45) {
-      // Başarılı bot vuruşu
       S.ball.vz = -1.8 - Math.random() * 0.4;
       S.ball.vx = (Math.random() - 0.5) * 0.8;
       S.ball.vy = 0.35;
       S.oppPaddle.swing = 1;
       playSound('bounce');
-      if (S.mode === 'p2p' && S.isHost && S.conn && S.conn.open) {
-        // Bot yok ama P2P'de karşı taraf vuruşu konuk tarafından yapılır
-      }
     }
   }
 }
@@ -479,7 +502,6 @@ function endGame(winner) {
   S.running = false;
   const t = document.getElementById('winnerText');
   if (S.mode === 'p2p') {
-    // Host perspektifinden sonuç → konuk için ters
     const meWon = (S.isHost && winner === 'p1') || (!S.isHost && winner === 'p2');
     t.textContent = meWon ? 'Kazandın! 🏆' : 'Kaybettin 😢';
   } else {
@@ -488,6 +510,10 @@ function endGame(winner) {
   document.getElementById('gameOverScreen').classList.remove('hidden');
   document.getElementById('scoreboard').classList.add('hidden');
   document.getElementById('hud').classList.add('hidden');
+
+  if (S.mode === 'p2p' && S.isHost && S.conn && S.conn.open) {
+    S.conn.send({ type: 'gameOver', winner });
+  }
 }
 
 // ============================================================
@@ -496,7 +522,6 @@ function endGame(winner) {
 function draw() {
   ctx.clearRect(0, 0, W, H);
 
-  // Arka plan gradient
   const bg = ctx.createLinearGradient(0, 0, 0, H);
   bg.addColorStop(0, '#0d1b2a');
   bg.addColorStop(1, '#1a1a2e');
@@ -507,12 +532,12 @@ function draw() {
   const cy = H / 2;
   const scale = Math.min(W * 0.9, H * 1.3);
 
-  // Masa (yamuk / perspektif)
   const nearY = cy + scale * 0.28;
   const farY  = cy - scale * 0.32;
   const nearHW = scale * 0.42;
   const farHW  = scale * 0.22;
 
+  // Masa
   ctx.fillStyle = '#1b4332';
   ctx.beginPath();
   ctx.moveTo(cx - nearHW, nearY);
@@ -522,7 +547,7 @@ function draw() {
   ctx.closePath();
   ctx.fill();
 
-  // Masa orta çizgisi
+  // Orta çizgi
   ctx.strokeStyle = 'rgba(255,255,255,0.25)';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -539,51 +564,45 @@ function draw() {
   ctx.moveTo(cx - fileHW, fileY);
   ctx.lineTo(cx + fileHW, fileY);
   ctx.stroke();
-  // File direkleri
   ctx.fillStyle = '#ccc';
   ctx.fillRect(cx - fileHW - 2, fileY - 8, 4, 16);
   ctx.fillRect(cx + fileHW - 2, fileY - 8, 4, 16);
 
-  // Topun gölgesi ve kendisi
+  // Top + gölge
   if (S.ball.active) {
-    // Z: -1 (oyuncuya yakın) .. +1 (rakibe uzak)
-    const tz = (S.ball.z + 1) / 2; // 0..1
+    const tz = (S.ball.z + 1) / 2;
     const shadowY = nearY + (farY - nearY) * tz;
     const shadowX = cx + S.ball.x * (nearHW + (farHW - nearHW) * tz);
-    // Gölge
     ctx.fillStyle = 'rgba(0,0,0,0.35)';
     ctx.beginPath();
     ctx.ellipse(shadowX, shadowY, 7, 3, 0, 0, Math.PI * 2);
     ctx.fill();
-    // Top
     const ballR = 7 + S.ball.y * 10;
     const ballY = shadowY - S.ball.y * scale * 0.4 - ballR;
     ctx.fillStyle = '#ffd166';
     ctx.beginPath();
     ctx.arc(shadowX, ballY, ballR, 0, Math.PI * 2);
     ctx.fill();
-    // Parlama
     ctx.fillStyle = 'rgba(255,255,255,0.5)';
     ctx.beginPath();
     ctx.arc(shadowX - ballR * 0.3, ballY - ballR * 0.3, ballR * 0.3, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Rakip silüeti (uzak taraf)
+  // Rakip silüeti
   const oppTz = 0.95;
   const oppY = nearY + (farY - nearY) * oppTz;
   const oppHW = nearHW + (farHW - nearHW) * oppTz;
   const oppX = cx + S.oppPaddle.x * oppHW;
   drawOpponent(oppX, oppY, scale * 0.08, S.oppPaddle.swing);
 
-  // Oyuncu raketi (yakın taraf)
+  // Oyuncu raketi
   const playerTz = 0.05;
   const plY = nearY + (farY - nearY) * playerTz;
   const plHW = nearHW + (farHW - nearHW) * playerTz;
   const plX = cx + S.paddle.x * plHW;
   drawPaddle(plX, plY, scale * 0.05, S.paddle.tilt, S.paddle.swing, '#e94560');
 
-  // Swing animasyonunu sönümle
   S.paddle.swing *= 0.9;
   S.oppPaddle.swing *= 0.9;
 }
@@ -592,19 +611,15 @@ function drawPaddle(x, y, size, tilt, swing, color) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(tilt * 0.25);
-  // Sap
   ctx.fillStyle = '#8b5a2b';
   ctx.fillRect(-size * 0.15, size * 0.4, size * 0.3, size * 1.2);
-  // Raket yüzeyi
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.ellipse(0, 0, size * 1.1, size * 1.3, 0, 0, Math.PI * 2);
   ctx.fill();
-  // Kenar
   ctx.strokeStyle = 'rgba(0,0,0,0.3)';
   ctx.lineWidth = 2;
   ctx.stroke();
-  // Vuruş animasyonu — ileri fırlat
   if (swing > 0.1) {
     ctx.strokeStyle = `rgba(255,255,255,${swing * 0.6})`;
     ctx.lineWidth = 3;
@@ -618,18 +633,14 @@ function drawPaddle(x, y, size, tilt, swing, color) {
 function drawOpponent(x, y, size, swing) {
   ctx.save();
   ctx.translate(x, y);
-  // Gölge
   ctx.fillStyle = 'rgba(0,0,0,0.4)';
   ctx.beginPath();
   ctx.ellipse(0, size * 1.4, size * 0.8, size * 0.25, 0, 0, Math.PI * 2);
   ctx.fill();
-  // Kafa
   ctx.fillStyle = '#4ecdc4';
   ctx.beginPath();
   ctx.arc(0, -size * 0.9, size * 0.55, 0, Math.PI * 2);
   ctx.fill();
-  // Gövde
-  ctx.fillStyle = '#4ecdc4';
   ctx.beginPath();
   ctx.moveTo(-size * 0.6, size * 1.2);
   ctx.lineTo(-size * 0.5, -size * 0.3);
@@ -637,7 +648,6 @@ function drawOpponent(x, y, size, swing) {
   ctx.lineTo(size * 0.6, size * 1.2);
   ctx.closePath();
   ctx.fill();
-  // Raket kolu
   ctx.strokeStyle = '#fff';
   ctx.lineWidth = size * 0.25;
   ctx.lineCap = 'round';
@@ -645,7 +655,6 @@ function drawOpponent(x, y, size, swing) {
   ctx.moveTo(size * 0.5, -size * 0.1);
   ctx.lineTo(size * 1.0, size * 0.2 - swing * size * 0.4);
   ctx.stroke();
-  // Raket
   ctx.fillStyle = '#e94560';
   ctx.beginPath();
   ctx.arc(size * 1.05, size * 0.2 - swing * size * 0.4, size * 0.35, 0, Math.PI * 2);
@@ -668,21 +677,18 @@ function loop(t) {
     } else if (S.mode === 'p2p') {
       if (S.isHost) {
         updatePhysics(dt);
-        // Durum yayını (20 Hz)
         if (t - S.lastSend > 50 && S.conn && S.conn.open) {
           S.lastSend = t;
           S.conn.send({
             type: 'state',
             ball: { ...S.ball },
             score: { ...S.score },
-            oppX: -S.paddle.x, // konuk için aynalanmış raket
+            oppX: -S.paddle.x,
             oppSwing: S.paddle.swing
           });
         }
       }
-      // Konuk fizik çalıştırmaz; state mesajı ile güncellenir
     }
-    // Yumuşak raket takip
     S.paddle.x += (S.paddle.targetX - S.paddle.x) * Math.min(1, dt * 18);
   }
 
@@ -706,8 +712,7 @@ function createRoom() {
   S.role = 'host';
 
   S.peer.on('open', (id) => {
-    document.getElementById('hostStatus').textContent = 'Oda hazır! Kod: ' + id.slice(0, 8) + '...';
-    // Gerçek QR kod üret
+    document.getElementById('hostStatus').textContent = 'Oda hazır! Kod: ' + id;
     const qrEl = document.getElementById('qr-container');
     qrEl.innerHTML = '';
     new QRCode(qrEl, {
@@ -716,8 +721,7 @@ function createRoom() {
       height: 200,
       correctLevel: QRCode.CorrectLevel.M
     });
-    // Panoya kopyala
-    navigator.clipboard && navigator.clipboard.writeText(id).catch(() => {});
+    if (navigator.clipboard) navigator.clipboard.writeText(id).catch(() => {});
   });
 
   S.peer.on('connection', (conn) => {
@@ -768,19 +772,17 @@ function onP2PData(msg) {
   if (!msg || !msg.type) return;
 
   if (msg.type === 'state' && !S.isHost) {
-    // Host otoriter — konuk sadece görüntüler
     S.ball.x = msg.ball.x;
     S.ball.y = msg.ball.y;
     S.ball.z = msg.ball.z;
     S.ball.active = msg.ball.active;
-    S.score.p1 = msg.score.p2; // aynalama: host'un p2'si bizim p1'imiz
+    S.score.p1 = msg.score.p2;
     S.score.p2 = msg.score.p1;
     S.oppPaddle.x = msg.oppX;
     S.oppPaddle.swing = msg.oppSwing;
     updateScoreUI();
   }
   else if (msg.type === 'guestHit' && S.isHost) {
-    // Konuk vuruşu — host dünyasına çevir
     const worldX = -msg.localX;
     const worldTilt = -msg.localTilt;
     if (S.ball.z > 0.4 && S.ball.z < 1.05) {
@@ -791,7 +793,7 @@ function onP2PData(msg) {
         return;
       }
       applyHit(worldTilt);
-      S.ball.vz = -Math.abs(S.ball.vz); // geri gönder
+      S.ball.vz = -Math.abs(S.ball.vz);
       S.oppPaddle.swing = 1;
       playSound('hit');
     }
@@ -854,7 +856,10 @@ function stopScan() {
   scanning = false;
   cancelAnimationFrame(scanRAF);
   const v = document.getElementById('scan-video');
-  if (v.srcObject) { v.srcObject.getTracks().forEach(t => t.stop()); v.srcObject = null; }
+  if (v.srcObject) {
+    v.srcObject.getTracks().forEach(t => t.stop());
+    v.srcObject = null;
+  }
 }
 
 // ============================================================
@@ -866,7 +871,6 @@ function showCalibration(message) {
   document.getElementById('calibTitle').textContent = 'Hazır mısın?';
 
   const btn = document.getElementById('btnStartGame');
-  // Buton metnini duruma göre ayarla
   if (S.useSensors) btn.textContent = 'Sensörü Kalibre Et ve Başla';
   else btn.textContent = 'Oyunu Başlat';
 }
@@ -879,10 +883,9 @@ document.getElementById('btnStartGame').onclick = async () => {
 
   if (S.useSensors) {
     const ok = await requestSensors();
-    if (!ok) fallbackControls();
-  } else if (S.mode !== 'p2p' || !S.isHost) {
-    // Fare/dokunmatik zaten fallbackControls ile kuruldu
-    // Ama emin olmak için tekrar bağlamayalım
+    if (!ok) {
+      // izin reddedilirse fallback zaten çağrıldı
+    }
   }
 
   document.getElementById('calibStatus').textContent = 'Başlıyor...';
@@ -977,9 +980,7 @@ document.getElementById('btnMainMenu').onclick = () => {
   showMenu();
 };
 
-// ============================================================
 // URL ?room= → otomatik katıl
-// ============================================================
 (function autoJoinFromUrl() {
   const p = new URLSearchParams(location.search);
   const room = p.get('room');
@@ -995,18 +996,17 @@ document.getElementById('btnMainMenu').onclick = () => {
 // RESIZE + SERVICE WORKER + START
 // ============================================================
 function resize() {
-  W = canvas.width = window.innerWidth * (window.devicePixelRatio || 1);
-  H = canvas.height = window.innerHeight * (window.devicePixelRatio || 1);
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = window.innerWidth * dpr;
+  canvas.height = window.innerHeight * dpr;
   canvas.style.width = window.innerWidth + 'px';
   canvas.style.height = window.innerHeight + 'px';
-  ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
-  // Not: W ve H'yi CSS piksel cinsinden kullanacağız
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   W = window.innerWidth;
   H = window.innerHeight;
-  ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
 }
 window.addEventListener('resize', resize);
-window.addEventListener('orientationchange', () => setTimeout(resize, 200));
+window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 resize();
 
 if ('serviceWorker' in navigator) {

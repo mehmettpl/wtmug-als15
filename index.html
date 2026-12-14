@@ -148,14 +148,30 @@ const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 let W = 0, H = 0;
 
+// STUN + TURN (Yurt/Okul Wi-Fi ve farklı mobil operatörler arası bağlantı için)
 const PEER_CONFIG = {
   debug: 0,
   config: {
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun2.l.google.com:19302' }
-    ]
+      {
+        urls: 'turn:openrelay.metered.ca:80',
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      },
+      {
+        urls: 'turn:openrelay.metered.ca:443',
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      },
+      {
+        urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      }
+    ],
+    iceCandidatePoolSize: 4
   }
 };
 
@@ -766,7 +782,7 @@ function loop(t) {
 }
 
 // ============================================================
-// P2P YARDIMCILAR (JSON SERİLEŞTİRME + ÇİFT YÖNLÜ KONTROL)
+// P2P YARDIMCILAR (TURN + ICE TAKİBİ)
 // ============================================================
 function isConnOpen(conn) {
   if (!conn) return false;
@@ -794,13 +810,7 @@ function enterP2PCalibration(msg) {
 }
 
 function bindConnectionEvents(conn) {
-  const dc = conn.dataChannel || conn._dc;
-  if (dc) {
-    dc.onopen = () => {
-      sendP2P({ type: S.isHost ? 'ack' : 'hello' });
-      enterP2PCalibration(S.isHost ? '2. Oyuncu bağlandı!' : 'Odaya bağlandın!');
-    };
-  }
+  const statusEl = document.getElementById(S.isHost ? 'hostStatus' : 'statusText');
 
   conn.on('open', () => {
     sendP2P({ type: S.isHost ? 'ack' : 'hello' });
@@ -820,16 +830,27 @@ function bindConnectionEvents(conn) {
   });
 
   conn.on('error', (e) => {
-    const st = document.getElementById(S.isHost ? 'hostStatus' : 'statusText');
-    if (st) st.textContent = 'Bağlantı hatası: ' + (e.message || e);
+    if (statusEl) statusEl.textContent = 'Bağlantı hatası: ' + (e.message || e);
   });
 
+  let ticks = 0;
   clearInterval(S.handshakeTimer);
   S.handshakeTimer = setInterval(() => {
     if (S.p2pReady) {
       clearInterval(S.handshakeTimer);
       return;
     }
+    ticks++;
+
+    const pc = conn.peerConnection;
+    if (pc && statusEl && !S.p2pReady) {
+      const iceState = pc.iceConnectionState;
+      statusEl.textContent = (S.isHost ? '2. Oyuncu bağlanıyor' : 'Odaya bağlanılıyor') + ` (${iceState})...`;
+      if ((iceState === 'failed' || (iceState === 'checking' && ticks % 16 === 0)) && typeof pc.restartIce === 'function') {
+        try { pc.restartIce(); } catch (e) {}
+      }
+    }
+
     if (isConnOpen(conn)) {
       sendP2P({ type: S.isHost ? 'ack' : 'hello' });
       enterP2PCalibration(S.isHost ? '2. Oyuncu bağlandı!' : 'Odaya bağlandın!');
@@ -901,7 +922,6 @@ function joinRoom(roomId) {
   S.useSensors = true;
 
   S.peer.on('open', () => {
-    // serialization: 'json' mobil Chrome / CGNAT bağlantılarında binary paket takılmasını önler
     S.conn = S.peer.connect(roomId, { serialization: 'json' });
     bindConnectionEvents(S.conn);
   });
@@ -964,6 +984,11 @@ function onP2PData(msg) {
   }
   else if (msg.type === 'startGame') {
     if (!S.running) {
+      if (S.useSensors && !S.sensor.active) {
+        requestSensors().then(ok => { if (!ok) fallbackControls(); });
+      } else if (!S.sensor.active) {
+        fallbackControls();
+      }
       startGame();
     }
   }

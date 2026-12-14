@@ -42,7 +42,7 @@
   .scoreboard .sep { color: #888; }
   .hud { position: fixed; bottom: 10px; left: 10px; right: 10px;
     display: flex; justify-content: space-between; align-items: center;
-    font-size: 11px; color: #777; z-index: 5; pointer-events: none;
+    font-size: 11px; color: #aaa; z-index: 5; pointer-events: none;
     font-family: monospace; gap: 8px; }
   .hud button { pointer-events: auto; background: #333; color: #fff;
     border: none; padding: 6px 12px; border-radius: 6px; font-size: 12px;
@@ -68,11 +68,11 @@
 </div>
 
 <div id="hud" class="hud hidden">
-  <span id="hudTilt">Eğim: 0.00</span>
+  <span id="hudTilt">Eğim: 0.0°</span>
   <span id="hudStatus">Hazır</span>
   <span>
     <button id="btnCalib">Kalibre</button>
-    <button id="btnInvert">↔️ Ters Çevir</button>
+    <button id="btnInvert">↔️ Ters</button>
   </span>
 </div>
 
@@ -123,7 +123,7 @@
 <!-- KALİBRASYON -->
 <div id="calibrationScreen" class="overlay hidden">
   <h2 id="calibTitle">Hazır mısın?</h2>
-  <p id="calibText">Telefonu yatay tutun, raketi kontrol etmek için sola/sağa yatırın. Vuruş için telefonu aniden ileri itin.</p>
+  <p id="calibText">Telefonu yatay tutun, raketi kontrol etmek için sola/sağa yatırın. Vuruş için telefonu aniden ileri itin (veya ekrana dokunun).</p>
   <button class="btn" id="btnStartGame">Oyunu Başlat</button>
   <div class="status" id="calibStatus"></div>
 </div>
@@ -149,9 +149,9 @@ const ctx = canvas.getContext('2d');
 let W = 0, H = 0;
 
 const S = {
-  mode: null,                // 'single' | 'p2p'
-  role: null,                // 'host' | 'guest'
-  useSensors: false,         // true → sensör, false → fare/dokunmatik
+  mode: null,
+  role: null,
+  useSensors: false,
   running: false,
   score: { p1: 0, p2: 0 },
   target: 11,
@@ -161,10 +161,12 @@ const S = {
   sensor: {
     active: false,
     zeroTilt: 0,
-    lastZ: 0,
     calibrated: false,
     tilt: 0,
-    invert: false          // ↔️ Ters Çevir butonu için
+    invert: false,
+    zSamples: [],      // Hit algılama için Z örnekleri
+    lastRange: 0,
+    lastHudUpdate: 0
   },
   peer: null,
   conn: null,
@@ -229,31 +231,24 @@ function toast(msg, ms=1400) {
 }
 
 // ============================================================
-// SENSÖRLER — EKSEN DÜZELTİLMİŞ SÜRÜM
+// SENSÖRLER
 // ============================================================
 function getRawTilt(e) {
   const angle = (screen.orientation && typeof screen.orientation.angle === 'number')
              ? screen.orientation.angle
              : (window.orientation || 0);
-  // 0-359 aralığına normalize et (eski tarayıcılarda -90 gelir → 270)
   const normAngle = ((angle % 360) + 360) % 360;
 
   let tilt = 0;
   if (normAngle === 90) {
-    // Landscape-primary — sağa yatırınca pozitif beta
     tilt = (e.beta || 0);
   } else if (normAngle === 270) {
-    // Landscape-secondary — sağa yatırınca negatif beta
     tilt = -(e.beta || 0);
   } else if (normAngle === 180) {
-    // Ters portre
     tilt = -(e.gamma || 0);
   } else {
-    // Portre
     tilt = (e.gamma || 0);
   }
-
-  // Kullanıcı runtime'da ters çevirebilir
   return S.sensor.invert ? -tilt : tilt;
 }
 
@@ -266,20 +261,48 @@ function onOrient(e) {
   }
   const t = raw - S.sensor.zeroTilt;
   S.sensor.tilt = t;
-  // -45° .. +45° → -1 .. +1
   const norm = Math.max(-1, Math.min(1, t / 45));
   S.paddle.targetX = norm;
   S.paddle.tilt = norm;
-  document.getElementById('hudTilt').textContent = `Eğim: ${t.toFixed(1)}°`;
+  updateHudTilt();
 }
 
+function updateHudTilt() {
+  document.getElementById('hudTilt').textContent =
+    `Eğim: ${S.sensor.tilt.toFixed(1)}° | Δz: ${S.sensor.lastRange.toFixed(1)}`;
+}
+
+// ============================================================
+// VURUŞ ALGILAMA — YENİ: 200ms pencere içinde Z salınımı
+// ============================================================
 function onMotion(e) {
   const acc = e.accelerationIncludingGravity;
   if (!acc || acc.z == null) return;
-  const dz = acc.z - S.sensor.lastZ;
-  S.sensor.lastZ = acc.z;
-  if (dz < -6 && S.running && S.ball.active) {
-    doHit();
+
+  const now = performance.now();
+  S.sensor.zSamples.push({ t: now, z: acc.z });
+  // 250ms'den eski örnekleri at
+  while (S.sensor.zSamples.length && now - S.sensor.zSamples[0].t > 250) {
+    S.sensor.zSamples.shift();
+  }
+
+  // Yeterli örnek varsa salınımı hesapla
+  if (S.sensor.zSamples.length >= 4) {
+    const zs = S.sensor.zSamples.map(s => s.z);
+    const range = Math.max(...zs) - Math.min(...zs);
+    S.sensor.lastRange = range;
+
+    // HUD'u 10Hz'de güncelle
+    if (now - S.sensor.lastHudUpdate > 100) {
+      S.sensor.lastHudUpdate = now;
+      updateHudTilt();
+    }
+
+    // SALINIM EŞİĞİ: 4 m/s² (yavaş itiş de yeter)
+    if (range > 4 && S.running && S.ball.active) {
+      S.sensor.zSamples.length = 0;
+      doHit();
+    }
   }
 }
 
@@ -306,6 +329,7 @@ async function requestSensors() {
   S.sensor.active = true;
   S.useSensors = true;
   S.sensor.calibrated = false;
+  S.sensor.zSamples = [];
   document.getElementById('hudStatus').textContent = 'Sensör: Aktif';
   return true;
 }
@@ -325,13 +349,12 @@ function fallbackControls(reason) {
   };
   canvas.addEventListener('mousemove', e => move(e.clientX));
   canvas.addEventListener('touchmove', e => { e.preventDefault(); move(e.touches[0].clientX); }, { passive:false });
-  canvas.addEventListener('mousedown', () => doHit());
-  canvas.addEventListener('touchstart', e => { e.preventDefault(); doHit(); }, { passive:false });
 }
 
 function recalibrate() {
   if (S.sensor.active) {
     S.sensor.calibrated = false;
+    S.sensor.zSamples = [];
     toast('Kalibre edildi', 800);
   }
 }
@@ -341,6 +364,21 @@ document.getElementById('btnInvert').addEventListener('click', () => {
   S.sensor.invert = !S.sensor.invert;
   toast(S.sensor.invert ? 'Eksen ters çevrildi' : 'Eksen normale döndü', 900);
 });
+
+// ============================================================
+// MOBİL İÇİN DOKUNMATİK VURUŞ YEDEĞİ
+// ============================================================
+function setupTapToHit() {
+  const tapHandler = (e) => {
+    if (S.useSensors && S.running) {
+      if (e.cancelable) e.preventDefault();
+      doHit();
+    }
+  };
+  canvas.addEventListener('touchstart', tapHandler, { passive: false });
+  canvas.addEventListener('mousedown', tapHandler);
+}
+setupTapToHit();
 
 // ============================================================
 // OYUN MANTIĞI
@@ -371,42 +409,39 @@ function serveBall() {
   if (S.ball.active || !S.running) return;
   S.ball.active = true;
   const toPlayer = Math.random() < 0.5;
-  S.ball.vz = (toPlayer ? -1 : 1) * 1.8;
-  S.ball.vy = 0.35;
-  S.ball.vx = (Math.random() - 0.5) * 0.4;
+  S.ball.vz = (toPlayer ? -1 : 1) * 1.4;   // Daha yavaş
+  S.ball.vy = 0.3;
+  S.ball.vx = (Math.random() - 0.5) * 0.3;
   playSound('hit');
 }
 
 function updatePhysics(dt) {
   if (!S.ball.active) return;
 
-  S.ball.vy -= 2.2 * dt;
+  S.ball.vy -= 2.0 * dt;
   S.ball.x += S.ball.vx * dt;
   S.ball.y += S.ball.vy * dt;
   S.ball.z += S.ball.vz * dt;
 
-  // Zemin sekmesi
   if (S.ball.y < 0) {
     S.ball.y = 0;
     S.ball.vy = Math.abs(S.ball.vy) * 0.65;
     playSound('bounce');
   }
 
-  // Yan duvarlar
   if (Math.abs(S.ball.x) > 0.95) {
     S.ball.x = Math.sign(S.ball.x) * 0.95;
     S.ball.vx *= -0.7;
     playSound('bounce');
   }
 
-  // Oyuncunun arkasına geçti
+  // Top oyuncunun arkasına geçti
   if (S.ball.z < -1.05) {
     const dx = Math.abs(S.ball.x - S.paddle.x);
     if (dx < 0.4) toast('Geç Kaldın!', 1200);
     opponentScored();
     return;
   }
-  // Rakibin arkasına geçti
   if (S.ball.z > 1.05) {
     playerScored();
     return;
@@ -416,11 +451,11 @@ function updatePhysics(dt) {
 function doHit() {
   if (!S.running || !S.ball.active) return;
   const now = performance.now();
-  if (now - S.lastHit < 320) return;
+  if (now - S.lastHit < 300) return;
 
   // KONUK: vuruşu host'a yolla
   if (S.mode === 'p2p' && !S.isHost) {
-    if (S.ball.z > 0.55 && S.ball.z < 1.05) {
+    if (S.ball.z > 0.3 && S.ball.z < 1.05) {
       S.lastHit = now;
       if (S.conn && S.conn.open) {
         S.conn.send({
@@ -436,10 +471,10 @@ function doHit() {
     return;
   }
 
-  // HOST veya TEK OYUNCU
-  if (S.ball.z > -1.0 && S.ball.z < -0.5) {
+  // HOST / TEK OYUNCU — genişletilmiş pencere [-1.05, -0.35]
+  if (S.ball.z > -1.05 && S.ball.z < -0.35) {
     const dx = Math.abs(S.ball.x - S.paddle.x);
-    if (dx > 0.4) {
+    if (dx > 0.45) {
       toast('Ters Taraf / Iska!', 1400);
       playSound('miss');
       vibrate([80, 40, 80]);
@@ -455,9 +490,9 @@ function doHit() {
 }
 
 function applyHit(tilt) {
-  S.ball.vz = 2.0 + Math.abs(tilt) * 0.6;
-  S.ball.vx = tilt * 1.0;
-  S.ball.vy = 0.5;
+  S.ball.vz = 1.7 + Math.abs(tilt) * 0.5;
+  S.ball.vx = tilt * 0.9;
+  S.ball.vy = 0.45;
 }
 
 function updateBot(dt) {
@@ -468,9 +503,9 @@ function updateBot(dt) {
   if (S.ball.vz > 0 && S.ball.z > 0.45 && S.ball.z < 0.95) {
     const dx = Math.abs(S.ball.x - S.oppPaddle.x);
     if (dx < 0.45) {
-      S.ball.vz = -1.8 - Math.random() * 0.4;
+      S.ball.vz = -1.5 - Math.random() * 0.4;
       S.ball.vx = (Math.random() - 0.5) * 0.8;
-      S.ball.vy = 0.35;
+      S.ball.vy = 0.3;
       S.oppPaddle.swing = 1;
       playSound('bounce');
     }
@@ -568,6 +603,21 @@ function draw() {
   ctx.fillRect(cx - fileHW - 2, fileY - 8, 4, 16);
   ctx.fillRect(cx + fileHW - 2, fileY - 8, 4, 16);
 
+  // VURUŞ PENCERESİ GÖSTERGESİ
+  const inHitWindow = S.ball.active && S.ball.z > -1.05 && S.ball.z < -0.35;
+  if (inHitWindow) {
+    // Raket bölgesinde nabız efekti
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 100);
+    ctx.strokeStyle = `rgba(255, 200, 0, ${pulse})`;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(cx - nearHW * 0.6, nearY - 8, nearHW * 1.2, 16);
+    // "VUR!" yazısı
+    ctx.fillStyle = `rgba(255, 220, 0, ${pulse})`;
+    ctx.font = 'bold 22px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('🎯 VUR!', cx, nearY - 30);
+  }
+
   // Top + gölge
   if (S.ball.active) {
     const tz = (S.ball.z + 1) / 2;
@@ -601,22 +651,30 @@ function draw() {
   const plY = nearY + (farY - nearY) * playerTz;
   const plHW = nearHW + (farHW - nearHW) * playerTz;
   const plX = cx + S.paddle.x * plHW;
-  drawPaddle(plX, plY, scale * 0.05, S.paddle.tilt, S.paddle.swing, '#e94560');
+  drawPaddle(plX, plY, scale * 0.05, S.paddle.tilt, S.paddle.swing, '#e94560', inHitWindow);
 
   S.paddle.swing *= 0.9;
   S.oppPaddle.swing *= 0.9;
 }
 
-function drawPaddle(x, y, size, tilt, swing, color) {
+function drawPaddle(x, y, size, tilt, swing, color, glowing) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(tilt * 0.25);
+  // Glow
+  if (glowing) {
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = '#ffd166';
+  }
+  // Sap
   ctx.fillStyle = '#8b5a2b';
   ctx.fillRect(-size * 0.15, size * 0.4, size * 0.3, size * 1.2);
+  // Yüzey
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.ellipse(0, 0, size * 1.1, size * 1.3, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.shadowBlur = 0;
   ctx.strokeStyle = 'rgba(0,0,0,0.3)';
   ctx.lineWidth = 2;
   ctx.stroke();
@@ -785,7 +843,7 @@ function onP2PData(msg) {
   else if (msg.type === 'guestHit' && S.isHost) {
     const worldX = -msg.localX;
     const worldTilt = -msg.localTilt;
-    if (S.ball.z > 0.4 && S.ball.z < 1.05) {
+    if (S.ball.z > 0.3 && S.ball.z < 1.05) {
       const dx = Math.abs(S.ball.x - worldX);
       if (dx > 0.5) {
         toast('Rakip ters taraftan vurdu!', 1200);
@@ -882,10 +940,7 @@ document.getElementById('btnStartGame').onclick = async () => {
   btn.textContent = 'Hazırlanıyor...';
 
   if (S.useSensors) {
-    const ok = await requestSensors();
-    if (!ok) {
-      // izin reddedilirse fallback zaten çağrıldı
-    }
+    await requestSensors();
   }
 
   document.getElementById('calibStatus').textContent = 'Başlıyor...';

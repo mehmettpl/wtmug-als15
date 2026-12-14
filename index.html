@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Masa Tenisi PWA</title>
+  <link rel="manifest" href="./manifest.json">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: #1a1a2e; color: #fff; font-family: system-ui, sans-serif;
+      overflow: hidden; touch-action: none; height: 100vh; width: 100vw;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    .overlay {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.85);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 10; padding: 20px; text-align: center;
+    }
+    .overlay.hidden { display: none; }
+    .btn {
+      background: #e94560; color: #fff; border: none; padding: 14px 28px;
+      border-radius: 8px; font-size: 18px; font-weight: bold; margin: 8px;
+      cursor: pointer; transition: transform 0.1s; box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+    }
+    .btn:active { transform: scale(0.95); }
+    .btn.secondary { background: #0f3460; }
+    .status { margin-top: 20px; font-size: 14px; color: #aaa; }
+    #qr-container { margin: 15px auto; background: #fff; padding: 10px; border-radius: 8px; width: 200px; height: 200px; }
+    #qr-container img { width: 100%; height: 100%; }
+    #scan-video { width: 100%; max-width: 400px; border-radius: 8px; margin-top: 10px; }
+    .scoreboard {
+      position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 30px; font-size: 28px; font-weight: bold;
+      background: rgba(0,0,0,0.5); padding: 8px 24px; border-radius: 20px;
+      z-index: 5; pointer-events: none;
+    }
+    .scoreboard .player { color: #e94560; }
+    .scoreboard .bot { color: #0f3460; }
+    .hud {
+      position: fixed; bottom: 10px; left: 10px; right: 10px;
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; color: #888; z-index: 5; pointer-events: none;
+    }
+    .toast {
+      position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
+      background: rgba(0,0,0,0.9); padding: 20px 40px; border-radius: 12px;
+      font-size: 24px; font-weight: bold; z-index: 20; opacity: 0;
+      transition: opacity 0.3s; pointer-events: none; border: 2px solid #e94560;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+
+  <!-- Canvas -->
+  <canvas id="gameCanvas"></canvas>
+
+  <!-- Skorboard -->
+  <div id="scoreboard" class="scoreboard hidden">
+    <span class="player" id="p1Score">0</span>
+    <span>-</span>
+    <span class="bot" id="p2Score">0</span>
+  </div>
+
+  <!-- HUD (Raket göstergesi vs.) -->
+  <div id="hud" class="hud hidden">
+    <span id="hudTilt">Eğim: 0.00</span>
+    <span id="hudStatus">Sensör: Bekleniyor</span>
+  </div>
+
+  <!-- Toast Uyarı -->
+  <div id="toast" class="toast"></div>
+
+  <!-- Ana Menü -->
+  <div id="mainMenu" class="overlay">
+    <h1>🏓 Masa Tenisi PWA</h1>
+    <p style="margin-bottom: 20px; color: #aaa;">Telefonunuzu raket olarak kullanın</p>
+    <button class="btn" id="btnSingle">Tek Oyunculu (Bot)</button>
+    <button class="btn secondary" id="btnMulti">İki Oyunculu (P2P)</button>
+  </div>
+
+  <!-- P2P Menü -->
+  <div id="p2pMenu" class="overlay hidden">
+    <h2>P2P Bağlantı</h2>
+    <button class="btn" id="btnCreateRoom">Oda Kur</button>
+    <button class="btn secondary" id="btnJoinRoom">Odaya Katıl</button>
+    <button class="btn secondary" id="btnBackFromP2P" style="background:#555; margin-top:20px;">Geri</button>
+    <div id="qr-container" class="hidden"></div>
+    <div id="statusText" class="status"></div>
+  </div>
+
+  <!-- Katılma Ekranı -->
+  <div id="joinScreen" class="overlay hidden">
+    <h2>QR Kodu Okut</h2>
+    <video id="scan-video" playsinline></video>
+    <p class="status" id="scanStatus">Kamera açılıyor...</p>
+    <button class="btn secondary" id="btnBackFromJoin" style="background:#555; margin-top:20px;">Geri</button>
+  </div>
+
+  <!-- Hazırlık / Kalibrasyon Ekranı -->
+  <div id="calibrationScreen" class="overlay hidden">
+    <h2>Hazırlık</h2>
+    <p>Telefonu yatay tutun ve kalibrasyon için butona basın.</p>
+    <p style="font-size:12px; color:#aaa; margin:10px 0;">İzin verildikten sonra oyun başlayacak.</p>
+    <button class="btn" id="btnRequestSensor">Sensör İzni Ver ve Başla</button>
+    <div id="calibStatus" class="status"></div>
+  </div>
+
+  <!-- Oyun Sonu Ekranı -->
+  <div id="gameOverScreen" class="overlay hidden">
+    <h1 id="winnerText">Kazanan: -</h1>
+    <button class="btn" id="btnRestart">Tekrar Oyna</button>
+    <button class="btn secondary" id="btnMainMenu" style="background:#555;">Ana Menü</button>
+  </div>
+
+  <!-- Kütüphaneler -->
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+
+  <script>
+    // ============================================================
+    // 1. GENEL DEĞİŞKENLER VE OYUN DURUMU
+    // ============================================================
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    let W, H;
+
+    // Oyun Durumu
+    const State = {
+      mode: null, // 'single' | 'p2p'
+      role: null, // 'host' | 'guest'
+      running: false,
+      paused: false,
+      score: { p1: 0, p2: 0 },
+      targetScore: 11,
+      ball: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, active: false },
+      paddle: { x: 0, y: 0, targetX: 0, width: 0.2, tilt: 0 },
+      opponentPaddle: { x: 0, y: 0, width: 0.2, tilt: 0 },
+      sensor: { active: false, gamma: 0, beta: 0, accelZ: 0, lastAccelZ: 0, calibrating: false, zeroGamma: 0, zeroBeta: 0 },
+      peer: null,
+      conn: null,
+      isHost: false,
+      lastHitTime: 0,
+      toastTimeout: null,
+    };
+
+    // ============================================================
+    // 2. YARDIMCI FONKSİYONLAR (Ses, Titreşim, Toast)
+    // ============================================================
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    let audioCtx = null;
+
+    function initAudio() {
+      if (!audioCtx) audioCtx = new AudioCtx();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    }
+
+    function playSound(type) {
+      if (!audioCtx) return;
+      const t = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      gain.gain.setValueAtTime(0.1, t);
+
+      if (type === 'hit') {
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(400, t);
+        osc.frequency.exponentialRampToValueAtTime(150, t + 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+      } else if (type === 'bounce') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(800, t);
+        osc.frequency.exponentialRampToValueAtTime(300, t + 0.1);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+      } else if (type === 'miss') {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(200, t);
+        osc.frequency.linearRampToValueAtTime(80, t + 0.3);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+      } else if (type === 'score') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(600, t);
+        osc.frequency.setValueAtTime(800, t + 0.1);
+        osc.frequency.setValueAtTime(1000, t + 0.2);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+      }
+
+      osc.start(t);
+      osc.stop(t + 0.4);
+    }
+
+    function vibrate(pattern) {
+      if ('vibrate' in navigator) navigator.vibrate(pattern);
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(State.toastTimeout);
+      State.toastTimeout = setTimeout(() => el.classList.remove('show'), 1500);
+    }
+
+    function updateScoreUI() {
+      document.getElementById('p1Score').textContent = State.score.p1;
+      document.getElementById('p2Score').textContent = State.score.p2;
+    }
+
+    // ============================================================
+    // 3. SENSÖR YÖNETİMİ (Jiroskop + İvmeölçer)
+    // ============================================================
+    async function requestSensors() {
+      // iOS 13+ için izin isteği
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try {
+          const perm = await DeviceOrientationEvent.requestPermission();
+          if (perm !== 'granted') throw new Error('Orientation permission denied');
+        } catch (e) {
+          console.warn('Orientation permission error:', e);
+          document.getElementById('calibStatus').textContent = 'Jiroskop izni reddedildi, fare/dokunmatik yedek aktif.';
+          enableFallbackControls();
+          return;
+        }
+      }
+      if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+        try {
+          const perm = await DeviceMotionEvent.requestPermission();
+          if (perm !== 'granted') throw new Error('Motion permission denied');
+        } catch (e) {
+          console.warn('Motion permission error:', e);
+          document.getElementById('calibStatus').textContent = 'İvmeölçer izni reddedildi, fare/dokunmatik yedek aktif.';
+          enableFallbackControls();
+          return;
+        }
+      }
+
+      // İzinler alındıysa dinleyicileri ekle
+      window.addEventListener('deviceorientation', onDeviceOrientation);
+      window.addEventListener('devicemotion', onDeviceMotion);
+
+      State.sensor.active = true;
+      State.sensor.calibrating = true; // İlk kalibrasyon
+      document.getElementById('hudStatus').textContent = 'Sensör: Aktif';
+      document.getElementById('calibStatus').textContent = 'Sensörler aktif! Oyun başlıyor...';
+
+      // Kısa bir gecikmeyle oyunu başlat
+      setTimeout(() => {
+        startGame();
+      }, 800);
+    }
+
+    function onDeviceOrientation(e) {
+      if (e.gamma === null || e.beta === null) return;
+      // Yatay tutuş için gamma (sol-sağ eğim) kullanılır
+      let rawGamma = e.gamma;
+      // Kalibrasyon: mevcut açıyı sıfır kabul et
+      if (State.sensor.calibrating) {
+        State.sensor.zeroGamma = rawGamma;
+        State.sensor.calibrating = false;
+      }
+      const normalizedGamma = rawGamma - State.sensor.zeroGamma;
+      State.sensor.gamma = normalizedGamma;
+      State.sensor.beta = e.beta;
+
+      // Raket hedef konumunu güncelle (gamma -90..90 -> -1..1)
+      State.paddle.targetX = Math.max(-1, Math.min(1, normalizedGamma / 45));
+
+      // HUD güncelle
+      document.getElementById('hudTilt').textContent = `Eğim: ${normalizedGamma.toFixed(2)}°`;
+    }
+
+    function onDeviceMotion(e) {
+      const acc = e.accelerationIncludingGravity;
+      if (!acc) return;
+      // İleri itme tespiti (Z ekseni)
+      const currentZ = acc.z || 0;
+      const deltaZ = currentZ - State.sensor.lastAccelZ;
+      State.sensor.lastAccelZ = currentZ;
+      State.sensor.accelZ = currentZ;
+
+      // Vuruş eşiği: ani ileri itme (negatif ivme)
+      if (deltaZ < -8 && State.running && State.ball.active) {
+        attemptHit();
+      }
+    }
+
+    function enableFallbackControls() {
+      // Fare/dokunmatik yedek kontrol
+      State.sensor.active = false;
+      document.getElementById('hudStatus').textContent = 'Sensör: Yok (Fare/Dokunmatik)';
+      document.getElementById('calibStatus').textContent = 'Yedek kontrol aktif. Oyun başlıyor...';
+      canvas.addEventListener('mousemove', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = (e.clientX - rect.left) / rect.width; // 0..1
+        State.paddle.targetX = x * 2 - 1; // -1..1
+        State.paddle.x = State.paddle.targetX;
+      });
+      canvas.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const x = (e.touches[0].clientX - rect.left) / rect.width;
+        State.paddle.targetX = x * 2 - 1;
+        State.paddle.x = State.paddle.targetX;
+      }, { passive: false });
+      canvas.addEventListener('mousedown', () => attemptHit());
+      canvas.addEventListener('touchstart', (e) => { e.preventDefault(); attemptHit(); }, { passive: false });
+
+      setTimeout(() => startGame(), 800);
+    }
+
+    // ============================================================
+    // 4. OYUN MANTIĞI (Fizik, Vuruş, Skor)
+    // ============================================================
+    function startGame() {
+      State.running = true;
+      State.ball.active = false;
+      State.score.p1 = 0;
+      State.score.p2 = 0;
+      updateScoreUI();
+      document.getElementById('scoreboard').classList.remove('hidden');
+      document.getElementById('hud').classList.remove('hidden');
+      document.getElementById('calibrationScreen').classList.add('hidden');
+      resetBall();
+    }
+
+    function resetBall() {
+      State.ball.x = 0; // Masa merkezi
+      State.ball.y = 0.2; // Masa üstü yükseklik
+      State.ball.z = 0; // Derinlik
+      State.ball.vx = 0;
+      State.ball.vy = 0;
+      State.ball.vz = 0;
+      State.ball.active = false;
+      State.lastHitTime = 0;
+    }
+
+    function serveBall() {
+      if (State.ball.active) return;
+      State.ball.active = true;
+      // Rastgele bir yöne servis at
+      State.ball.vx = (Math.random() - 0.5) * 0.5;
+      State.ball.vy = 0.3;
+      State.ball.vz = (State.isHost ? 1 : -1) * 1.5;
+      playSound('hit');
+    }
+
+    function attemptHit() {
+      const now = performance.now();
+      if (now - State.lastHitTime < 300) return; // Çok hızlı tekrar vuruşu engelle
+      if (!State.ball.active) return;
+
+      // Topun mevcut konumu (vuruş penceresi kontrolü)
+      const ballZ = State.ball.z;
+      const ballX = State.ball.x;
+      const paddleX = State.paddle.x;
+
+      // Vuruş penceresi: top oyuncunun önüne geldiğinde (z ~ -0.8 veya 0.8)
+      const hitWindow = 0.3;
+      const isInWindow = (State.isHost && ballZ < -0.5 && ballZ > -0.8) ||
+                        (!State.isHost && ballZ > 0.5 && ballZ < 0.8);
+
+      if (!isInWindow) {
+        // Top henüz vuruş penceresinde değil
+        return;
+      }
+
+      // Iska kontrolü: top ve raket aynı hizada mı?
+      const dx = Math.abs(ballX - paddleX);
+      if (dx > 0.35) {
+        showToast('Ters Taraf / Iska!');
+        playSound('miss');
+        vibrate([100, 50, 100]);
+        opponentScores();
+        return;
+      }
+
+      // Başarılı vuruş!
+      State.lastHitTime = now;
+      playSound('hit');
+      vibrate(50);
+
+      // Açı ve şiddet aktarımı
+      const tilt = State.paddle.tilt; // -1..1 arası (gamma'dan)
+      const power = 2.0; // Sabit güç (ivme eşiğinden)
+
+      State.ball.vx = tilt * power;
+      State.ball.vy = 0.4; // Hafif yukarı
+      State.ball.vz = (State.isHost ? 1 : -1) * (1.5 + power * 0.5); // Karşıya gönder
+
+      // P2P ise rakibe gönder
+      if (State.mode === 'p2p' && State.conn) {
+        State.conn.send({
+          type: 'hit',
+          ball: { x: State.ball.x, y: State.ball.y, z: State.ball.z, vx: State.ball.vx, vy: State.ball.vy, vz: State.ball.vz },
+          paddleX: State.paddle.x
+        });
+      }
+    }
+
+    function opponentScores() {
+      State.score.p2++;
+      updateScoreUI();
+      playSound('score');
+      if (State.score.p2 >= State.targetScore) {
+        endGame('p2');
+        return;
+      }
+      setTimeout(resetBall, 1000);
+    }
+
+    function playerScores() {
+      State.score.p1++;
+      updateScoreUI();
+      playSound('score');
+      if (State.score.p1 >= State.targetScore) {
+        endGame('p1');
+        return;
+      }
+      setTimeout(resetBall, 1000);
+    }
+
+    function endGame(winner) {
+      State.running = false;
+      document.getElementById('winnerText').textContent = winner === 'p1' ? 'Kazandın! 🎉' : 'Kaybettin! 😢';
+      document.getElementById('gameOverScreen').classList.remove('hidden');
+      if (State.mode === 'p2p' && State.conn) {
+        State.conn.send({ type: 'gameOver', winner });
+      }
+    }
+
+    // ============================================================
+    // 5. FİZİK GÜNCELLEME DÖNGÜSÜ
+    // ============================================================
+    function updatePhysics(dt) {
+      if (!State.ball.active) return;
+
+      // Yerçekimi
+      State.ball.vy -= 0.2 * dt;
+
+      // Konum güncelleme
+      State.ball.x += State.ball.vx * dt;
+      State.ball.y += State.ball.vy * dt;
+      State.ball.z += State.ball.vz * dt;
+
+      // Masa sınırları (x: -1..1, z: -1..1)
+      if (Math.abs(State.ball.x) > 1) {
+        State.ball.vx *= -0.8;
+        State.ball.x = Math.sign(State.ball.x) * 1;
+        playSound('bounce');
+      }
+
+      // Zemin sekmesi (masa yüksekliği)
+      if (State.ball.y < 0) {
+        State.ball.y = 0;
+        State.ball.vy *= -0.7;
+        playSound('bounce');
+      }
+
+      // Rakip tarafına geçiş (skor)
+      if (State.ball.z > 1.2) {
+        // Top karşı tarafa geçti, oyuncu sayı aldı
+        if (State.mode === 'single' && State.isHost) {
+          playerScores();
+        } else if (State.mode === 'p2p' && State.isHost) {
+          playerScores();
+          if (State.conn) State.conn.send({ type: 'score', player: 'p1' });
+        }
+        resetBall();
+      } else if (State.ball.z < -1.2) {
+        if (State.mode === 'single' && State.isHost) {
+          opponentScores();
+        } else if (State.mode === 'p2p' && State.isHost) {
+          opponentScores();
+          if (State.conn) State.conn.send({ type: 'score', player: 'p2' });
+        }
+        resetBall();
+      }
+
+      // Raket konumunu yumuşak takip et
+      State.paddle.x += (State.paddle.targetX - State.paddle.x) * 0.2;
+      State.paddle.tilt = State.paddle.x;
+    }
+
+    // ============================================================
+    // 6. ÇİZİM (2.5D Perspektif Projeksiyon)
+    // ============================================================
+    function draw() {
+      ctx.clearRect(0, 0, W, H);
+
+      const cx = W / 2;
+      const cy = H / 2 + 50;
+      const scale = Math.min(W, H) * 0.4;
+
+      // Masa çizimi (yamuk)
+      ctx.fillStyle = '#2d6a4f';
+      ctx.beginPath();
+      ctx.moveTo(cx - scale * 0.8, cy + scale * 0.6);
+      ctx.lineTo(cx + scale * 0.8, cy + scale * 0.6);
+      ctx.lineTo(cx + scale * 0.5, cy - scale * 0.2);
+      ctx.lineTo(cx - scale * 0.5, cy - scale * 0.2);
+      ctx.closePath();
+      ctx.fill();
+
+      // File
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - scale * 0.3, cy - scale * 0.15);
+      ctx.lineTo(cx + scale * 0.3, cy - scale * 0.15);
+      ctx.stroke();
+
+      // Top ve gölgesi
+      if (State.ball.active) {
+        const bx = cx + State.ball.x * scale * 0.5;
+        const by = cy + State.ball.z * scale * 0.3 - State.ball.y * scale * 0.4;
+        // Gölge
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.beginPath();
+        ctx.ellipse(cx + State.ball.x * scale * 0.5, cy + State.ball.z * scale * 0.3, 5, 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Top
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath();
+        ctx.arc(bx, by, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Oyuncu raketi
+      const px = cx + State.paddle.x * scale * 0.5;
+      const py = cy + scale * 0.6;
+      ctx.fillStyle = '#e94560';
+      ctx.fillRect(px - 20, py - 5, 40, 10);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(px - 5, py - 15, 10, 20); // Sap
+
+      // Rakip silüeti (karşı taraf)
+      const oppX = cx + State.opponentPaddle.x * scale * 0.5;
+      const oppY = cy - scale * 0.25;
+      ctx.fillStyle = '#0f3460';
+      ctx.beginPath();
+      ctx.arc(oppX, oppY - 15, 10, 0, Math.PI * 2); // Kafa
+      ctx.fill();
+      ctx.fillRect(oppX - 8, oppY - 5, 16, 25); // Gövde
+      // Raket kolu
+      ctx.strokeStyle = '#0f3460';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(oppX, oppY);
+      ctx.lineTo(oppX + (State.opponentPaddle.x > 0 ? -15 : 15), oppY + 10);
+      ctx.stroke();
+    }
+
+    // ============================================================
+    // 7. ANA DÖNGÜ (requestAnimationFrame)
+    // ============================================================
+    let lastTime = 0;
+    function gameLoop(timestamp) {
+      const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+      lastTime = timestamp;
+
+      if (State.running) {
+        updatePhysics(dt);
+      }
+      draw();
+      requestAnimationFrame(gameLoop);
+    }
+
+    // ============================================================
+    // 8. P2P BAĞLANTI YÖNETİMİ
+    // ============================================================
+    function createRoom() {
+      if (State.peer) State.peer.destroy();
+      State.peer = new Peer(null, { debug: 0 });
+      State.isHost = true;
+      State.role = 'host';
+
+      State.peer.on('open', (id) => {
+        // QR kod oluştur
+        const qrContainer = document.getElementById('qr-container');
+        qrContainer.classList.remove('hidden');
+        const url = `${window.location.origin}${window.location.pathname}?room=${id}`;
+        // QR kod için basit bir görsel oluştur (harici kütüphane olmadan)
+        // Aslında bir QR kod kütüphanesi kullanmak daha iyi olurdu ama basit tutmak için
+        // sadece ID'yi gösteriyoruz ve kullanıcı manuel girebilir.
+        qrContainer.innerHTML = `<div style="color:#000; font-size:12px; word-break:break-all; text-align:center;">Oda ID: ${id}</div>`;
+        document.getElementById('statusText').textContent = `Oda kodu: ${id}`;
+        // Oda ID'sini panoya kopyala
+        navigator.clipboard.writeText(id).catch(() => {});
+      });
+
+      State.peer.on('connection', (conn) => {
+        State.conn = conn;
+        conn.on('open', () => {
+          document.getElementById('statusText').textContent = 'Bağlantı kuruldu!';
+          document.getElementById('p2pMenu').classList.add('hidden');
+          startCalibration();
+        });
+        conn.on('data', handleP2PData);
+      });
+
+      State.peer.on('error', (err) => {
+        document.getElementById('statusText').textContent = 'Hata: ' + err.message;
+      });
+    }
+
+    function joinRoom(roomId) {
+      if (State.peer) State.peer.destroy();
+      State.peer = new Peer(null, { debug: 0 });
+      State.isHost = false;
+      State.role = 'guest';
+
+      State.peer.on('open', () => {
+        State.conn = State.peer.connect(roomId);
+        State.conn.on('open', () => {
+          document.getElementById('joinScreen').classList.add('hidden');
+          document.getElementById('p2pMenu').classList.add('hidden');
+          startCalibration();
+        });
+        State.conn.on('data', handleP2PData);
+      });
+
+      State.peer.on('error', (err) => {
+        document.getElementById('scanStatus').textContent = 'Bağlantı hatası: ' + err.message;
+      });
+    }
+
+    function handleP2PData(data) {
+      if (data.type === 'hit') {
+        // Rakibin vuruşunu al
+        State.ball.x = data.ball.x;
+        State.ball.y = data.ball.y;
+        State.ball.z = data.ball.z;
+        State.ball.vx = data.ball.vx;
+        State.ball.vy = data.ball.vy;
+        State.ball.vz = data.ball.vz;
+        State.ball.active = true;
+        State.opponentPaddle.x = data.paddleX;
+      } else if (data.type === 'score') {
+        if (data.player === 'p1') State.score.p2++;
+        else State.score.p1++;
+        updateScoreUI();
+      } else if (data.type === 'gameOver') {
+        endGame(data.winner === 'p1' ? 'p2' : 'p1');
+      }
+    }
+
+    // ============================================================
+    // 9. QR KOD OKUMA
+    // ============================================================
+    let scanning = false;
+    function startScan() {
+      const video = document.getElementById('scan-video');
+      const canvasEl = document.createElement('canvas');
+      const ctxEl = canvasEl.getContext('2d');
+      scanning = true;
+
+      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+        .then((stream) => {
+          video.srcObject = stream;
+          video.play();
+          document.getElementById('scanStatus').textContent = 'QR kod aranıyor...';
+          requestAnimationFrame(scanFrame);
+        })
+        .catch((err) => {
+          document.getElementById('scanStatus').textContent = 'Kamera hatası: ' + err.message;
+        });
+
+      function scanFrame() {
+        if (!scanning) return;
+        if (video.readyState === video.HAVE_ENOUGH_DATA) {
+          canvasEl.width = video.videoWidth;
+          canvasEl.height = video.videoHeight;
+          ctxEl.drawImage(video, 0, 0);
+          const imageData = ctxEl.getImageData(0, 0, canvasEl.width, canvasEl.height);
+          const code = jsQR(imageData.data, imageData.width, imageData.height);
+          if (code && code.data) {
+            // QR kod okundu, oda ID'sini çıkar
+            const roomId = code.data.trim();
+            scanning = false;
+            video.srcObject.getTracks().forEach(t => t.stop());
+            joinRoom(roomId);
+            return;
+          }
+        }
+        requestAnimationFrame(scanFrame);
+      }
+    }
+
+    // ============================================================
+    // 10. KALİBRASYON VE OYUN BAŞLATMA
+    // ============================================================
+    function startCalibration() {
+      document.getElementById('calibrationScreen').classList.remove('hidden');
+      document.getElementById('p2pMenu').classList.add('hidden');
+      document.getElementById('joinScreen').classList.add('hidden');
+
+      // Sensör izni butonu
+      document.getElementById('btnRequestSensor').onclick = async () => {
+        initAudio();
+        await requestSensors();
+      };
+    }
+
+    // ============================================================
+    // 11. UI OLAY DİNLEYİCİLERİ
+    // ============================================================
+    document.getElementById('btnSingle').onclick = () => {
+      initAudio();
+      State.mode = 'single';
+      State.isHost = true;
+      State.role = 'host';
+      document.getElementById('mainMenu').classList.add('hidden');
+      startCalibration();
+    };
+
+    document.getElementById('btnMulti').onclick = () => {
+      initAudio();
+      State.mode = 'p2p';
+      document.getElementById('mainMenu').classList.add('hidden');
+      document.getElementById('p2pMenu').classList.remove('hidden');
+    };
+
+    document.getElementById('btnCreateRoom').onclick = () => {
+      document.getElementById('p2pMenu').classList.add('hidden');
+      createRoom();
+    };
+
+    document.getElementById('btnJoinRoom').onclick = () => {
+      document.getElementById('p2pMenu').classList.add('hidden');
+      document.getElementById('joinScreen').classList.remove('hidden');
+      startScan();
+    };
+
+    document.getElementById('btnBackFromP2P').onclick = () => {
+      document.getElementById('p2pMenu').classList.add('hidden');
+      document.getElementById('mainMenu').classList.remove('hidden');
+    };
+
+    document.getElementById('btnBackFromJoin').onclick = () => {
+      scanning = false;
+      if (document.getElementById('scan-video').srcObject) {
+        document.getElementById('scan-video').srcObject.getTracks().forEach(t => t.stop());
+      }
+      document.getElementById('joinScreen').classList.add('hidden');
+      document.getElementById('p2pMenu').classList.remove('hidden');
+    };
+
+    document.getElementById('btnRestart').onclick = () => {
+      document.getElementById('gameOverScreen').classList.add('hidden');
+      startGame();
+    };
+
+    document.getElementById('btnMainMenu').onclick = () => {
+      document.getElementById('gameOverScreen').classList.add('hidden');
+      document.getElementById('mainMenu').classList.remove('hidden');
+      State.running = false;
+      resetBall();
+    };
+
+    // ============================================================
+    // 12. BAŞLATMA
+    // ============================================================
+    function resize() {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Service Worker Kaydı
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
+    }
+
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>

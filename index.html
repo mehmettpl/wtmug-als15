@@ -183,7 +183,7 @@ const S = {
   conn: null,
   isHost: false,
   p2pReady: false,
-  helloTimer: null,
+  handshakeTimer: null,
   lastHit: 0,
   lastSend: 0,
   toastTimer: null,
@@ -472,7 +472,6 @@ function doHit() {
   const now = performance.now();
   if (now - S.lastHit < 300) return;
 
-  // Hem Host hem Guest kendi ekranında topu kendi önüne (z < -0.35) gelince vurur
   if (S.ball.z > -1.05 && S.ball.z < -0.35) {
     const dx = Math.abs(S.ball.x - S.paddle.x);
     if (dx > 0.45) {
@@ -767,26 +766,75 @@ function loop(t) {
 }
 
 // ============================================================
-// P2P YARDIMCILAR (GÜVENİLİR EL SIKIŞMA)
+// P2P YARDIMCILAR (JSON SERİLEŞTİRME + ÇİFT YÖNLÜ KONTROL)
 // ============================================================
+function isConnOpen(conn) {
+  if (!conn) return false;
+  if (conn.open) return true;
+  const dc = conn.dataChannel || conn._dc;
+  return Boolean(dc && dc.readyState === 'open');
+}
+
 function sendP2P(payload) {
   if (!S.conn) return;
   try {
-    if (S.conn.open || (S.conn.dataChannel && S.conn.dataChannel.readyState === 'open')) {
-      S.conn.send(payload);
-    }
+    S.conn.send(payload);
   } catch (e) {}
 }
 
 function enterP2PCalibration(msg) {
   if (S.p2pReady) return;
   S.p2pReady = true;
-  clearInterval(S.helloTimer);
+  clearInterval(S.handshakeTimer);
   document.getElementById('hostScreen').classList.add('hidden');
   document.getElementById('joinScreen').classList.add('hidden');
   document.getElementById('p2pMenu').classList.add('hidden');
   toast(msg, 1200);
   showCalibration(msg);
+}
+
+function bindConnectionEvents(conn) {
+  const dc = conn.dataChannel || conn._dc;
+  if (dc) {
+    dc.onopen = () => {
+      sendP2P({ type: S.isHost ? 'ack' : 'hello' });
+      enterP2PCalibration(S.isHost ? '2. Oyuncu bağlandı!' : 'Odaya bağlandın!');
+    };
+  }
+
+  conn.on('open', () => {
+    sendP2P({ type: S.isHost ? 'ack' : 'hello' });
+    enterP2PCalibration(S.isHost ? '2. Oyuncu bağlandı!' : 'Odaya bağlandın!');
+  });
+
+  conn.on('data', (msg) => {
+    if (!S.p2pReady) {
+      enterP2PCalibration(S.isHost ? '2. Oyuncu bağlandı!' : 'Odaya bağlandın!');
+    }
+    onP2PData(msg);
+  });
+
+  conn.on('close', () => {
+    clearInterval(S.handshakeTimer);
+    toast('Bağlantı kesildi', 1500);
+  });
+
+  conn.on('error', (e) => {
+    const st = document.getElementById(S.isHost ? 'hostStatus' : 'statusText');
+    if (st) st.textContent = 'Bağlantı hatası: ' + (e.message || e);
+  });
+
+  clearInterval(S.handshakeTimer);
+  S.handshakeTimer = setInterval(() => {
+    if (S.p2pReady) {
+      clearInterval(S.handshakeTimer);
+      return;
+    }
+    if (isConnOpen(conn)) {
+      sendP2P({ type: S.isHost ? 'ack' : 'hello' });
+      enterP2PCalibration(S.isHost ? '2. Oyuncu bağlandı!' : 'Odaya bağlandın!');
+    }
+  }, 250);
 }
 
 // ============================================================
@@ -798,7 +846,7 @@ function createRoom() {
   document.getElementById('hostStatus').textContent = 'Oda hazırlanıyor...';
   document.getElementById('qr-container').innerHTML = '';
 
-  clearInterval(S.helloTimer);
+  clearInterval(S.handshakeTimer);
   if (S.peer) { try { S.peer.destroy(); } catch(e){} }
   S.peer = new Peer(null, PEER_CONFIG);
   S.isHost = true;
@@ -827,19 +875,7 @@ function createRoom() {
   S.peer.on('connection', (conn) => {
     S.conn = conn;
     document.getElementById('hostStatus').textContent = '2. Oyuncu bağlanıyor...';
-
-    const onHostConnReady = () => {
-      sendP2P({ type: 'ack' });
-      enterP2PCalibration('2. Oyuncu bağlandı!');
-    };
-
-    if (conn.open) onHostConnReady();
-    conn.on('open', onHostConnReady);
-    conn.on('data', (msg) => {
-      if (!S.p2pReady) onHostConnReady();
-      onP2PData(msg);
-    });
-    conn.on('close', () => { toast('Bağlantı kesildi', 1500); });
+    bindConnectionEvents(conn);
   });
 
   S.peer.on('error', (err) => {
@@ -852,11 +888,10 @@ function createRoom() {
 // ============================================================
 function joinRoom(roomId) {
   document.getElementById('joinScreen').classList.add('hidden');
-  document.getElementById('p2pMenu').classList.add('hidden');
   document.getElementById('statusText').textContent = 'Odaya bağlanılıyor...';
   document.getElementById('p2pMenu').classList.remove('hidden');
 
-  clearInterval(S.helloTimer);
+  clearInterval(S.handshakeTimer);
   if (S.peer) { try { S.peer.destroy(); } catch(e){} }
   S.peer = new Peer(null, PEER_CONFIG);
   S.isHost = false;
@@ -866,38 +901,13 @@ function joinRoom(roomId) {
   S.useSensors = true;
 
   S.peer.on('open', () => {
-    S.conn = S.peer.connect(roomId, { reliable: true });
-
-    const startHandshake = () => {
-      // Host'tan 'ack' gelene kadar her 300ms'de 'hello' gönder
-      sendP2P({ type: 'hello' });
-      clearInterval(S.helloTimer);
-      S.helloTimer = setInterval(() => {
-        if (S.p2pReady) {
-          clearInterval(S.helloTimer);
-          return;
-        }
-        sendP2P({ type: 'hello' });
-      }, 300);
-    };
-
-    if (S.conn.open) startHandshake();
-    S.conn.on('open', startHandshake);
-
-    S.conn.on('data', (msg) => {
-      if (!S.p2pReady) {
-        enterP2PCalibration('Odaya bağlandın!');
-      }
-      onP2PData(msg);
-    });
-
-    S.conn.on('error', (e) => {
-      document.getElementById('statusText').textContent = 'Bağlantı hatası: ' + e.message;
-    });
+    // serialization: 'json' mobil Chrome / CGNAT bağlantılarında binary paket takılmasını önler
+    S.conn = S.peer.connect(roomId, { serialization: 'json' });
+    bindConnectionEvents(S.conn);
   });
 
   S.peer.on('error', (err) => {
-    clearInterval(S.helloTimer);
+    clearInterval(S.handshakeTimer);
     toast('Oda bulunamadı: ' + err.message, 2500);
     document.getElementById('statusText').textContent = 'Hata: ' + err.message;
     document.getElementById('p2pMenu').classList.add('hidden');
@@ -919,7 +929,6 @@ function onP2PData(msg) {
     enterP2PCalibration('Odaya bağlandın!');
   }
   else if (msg.type === 'state' && !S.isHost) {
-    // Guest tarafı kendi bakış açısına göre sağ-sol (-x) ve derinlik (-z) aynalı görür
     S.ball.x = -msg.ball.x;
     S.ball.y = msg.ball.y;
     S.ball.z = -msg.ball.z;
@@ -1109,7 +1118,7 @@ document.getElementById('btnJoinRoom').onclick = () => {
 };
 
 document.getElementById('btnBackFromP2P').onclick = () => {
-  clearInterval(S.helloTimer);
+  clearInterval(S.handshakeTimer);
   document.getElementById('p2pMenu').classList.add('hidden');
   document.getElementById('mainMenu').classList.remove('hidden');
 };
@@ -1121,7 +1130,7 @@ document.getElementById('btnBackFromJoin').onclick = () => {
 };
 
 document.getElementById('btnCancelHost').onclick = () => {
-  clearInterval(S.helloTimer);
+  clearInterval(S.handshakeTimer);
   if (S.peer) { try { S.peer.destroy(); } catch(e){} S.peer = null; }
   document.getElementById('hostScreen').classList.add('hidden');
   document.getElementById('p2pMenu').classList.remove('hidden');
@@ -1143,7 +1152,7 @@ document.getElementById('btnRestart').onclick = () => {
 };
 
 document.getElementById('btnMainMenu').onclick = () => {
-  clearInterval(S.helloTimer);
+  clearInterval(S.handshakeTimer);
   if (S.conn) { try { S.conn.close(); } catch(e){} S.conn = null; }
   if (S.peer) { try { S.peer.destroy(); } catch(e){} S.peer = null; }
   S.running = false;

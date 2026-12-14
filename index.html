@@ -68,7 +68,7 @@
 </div>
 
 <div id="hud" class="hud hidden">
-  <span id="hudTilt">Eğim: 0.0° | Konum: 0.00</span>
+  <span id="hudTilt">Eğim: 0.0° | Δz: 0.0</span>
   <span id="hudStatus">Hazır</span>
   <span>
     <button id="btnCalib">Kalibre</button>
@@ -82,9 +82,9 @@
 <div id="mainMenu" class="overlay">
   <h1>🏓 Masa Tenisi PWA</h1>
   <p>Telefonunuzu raket olarak kullanın</p>
-  <div class="row" style="flex-direction:column; margin-top:12px;">
-    <button class="btn" id="btnDesktop">🖥️ Bilgisayardan Oyna (Bot)</button>
-    <button class="btn" id="btnMobile">📱 Telefondan Oyna (Bot)</button>
+  <div class="row" style="flex-direction:column; margin-top:16px;">
+    <button class="btn" id="btnDesktop">🖥️ Bilgisayardan Oyna</button>
+    <button class="btn" id="btnMobile">📱 Telefondan Oyna</button>
     <button class="btn secondary" id="btnP2P">👥 İki Oyunculu (P2P)</button>
   </div>
 </div>
@@ -94,7 +94,7 @@
   <h2>P2P Bağlantı</h2>
   <button class="btn" id="btnCreateRoom">Oda Kur (1. Oyuncu)</button>
   <button class="btn secondary" id="btnJoinRoom">Odaya Katıl (2. Oyuncu)</button>
-  <button class="btn ghost" id="btnBackFromP2P" style="margin-top:12px;">← Geri</button>
+  <button class="btn ghost" id="btnBackFromP2P" style="margin-top:16px;">← Geri</button>
   <div id="statusText" class="status"></div>
 </div>
 
@@ -112,7 +112,7 @@
   <h2>QR Kodu Okut</h2>
   <p>1. oyuncunun ekranındaki kodu tarayın</p>
   <video id="scan-video" playsinline muted></video>
-  <div class="row" style="margin-top:6px;">
+  <div class="row" style="margin-top:8px;">
     <input id="manualRoom" type="text" placeholder="veya oda kodunu girin" autocomplete="off">
     <button class="btn" id="btnManualJoin" style="min-width:auto; padding:10px 16px;">Bağlan</button>
   </div>
@@ -123,7 +123,7 @@
 <!-- KALİBRASYON -->
 <div id="calibrationScreen" class="overlay hidden">
   <h2 id="calibTitle">Hazır mısın?</h2>
-  <p id="calibText">Telefonu yatay tutun; sağa/sola yatırarak raketi kaydırın. Vuruş için telefonun üstünü aniden ileri itin (veya ekrana dokunun).</p>
+  <p id="calibText">Telefonu yatay tutun, raketi kontrol etmek için sola/sağa yatırın. Vuruş için telefonu aniden ileri itin (veya ekrana dokunun).</p>
   <button class="btn" id="btnStartGame">Oyunu Başlat</button>
   <div class="status" id="calibStatus"></div>
 </div>
@@ -135,6 +135,7 @@
   <button class="btn ghost" id="btnMainMenu">Ana Menü</button>
 </div>
 
+<!-- Kütüphaneler -->
 <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
@@ -146,6 +147,17 @@
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 let W = 0, H = 0;
+
+const PEER_CONFIG = {
+  debug: 0,
+  config: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' }
+    ]
+  }
+};
 
 const S = {
   mode: null,
@@ -165,13 +177,13 @@ const S = {
     invert: false,
     zSamples: [],
     lastRange: 0,
-    lastPower: 1.0,
     lastHudUpdate: 0
   },
   peer: null,
   conn: null,
   isHost: false,
-  hostTransitioned: false,
+  p2pReady: false,
+  helloTimer: null,
   lastHit: 0,
   lastSend: 0,
   toastTimer: null,
@@ -180,7 +192,7 @@ const S = {
 let fallbackAttached = false;
 
 // ============================================================
-// SES & TİTREŞİM
+// SES
 // ============================================================
 let audioCtx = null;
 function initAudio() {
@@ -199,9 +211,9 @@ function playSound(type) {
     g.gain.setValueAtTime(0.001, t);
     if (type === 'hit') {
       osc.type = 'square';
-      osc.frequency.setValueAtTime(520, t);
-      osc.frequency.exponentialRampToValueAtTime(130, t + 0.08);
-      g.gain.exponentialRampToValueAtTime(0.16, t + 0.01);
+      osc.frequency.setValueAtTime(500, t);
+      osc.frequency.exponentialRampToValueAtTime(120, t + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.15, t + 0.01);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
     } else if (type === 'bounce') {
       osc.type = 'sine';
@@ -237,7 +249,7 @@ function toast(msg, ms=1400) {
 }
 
 // ============================================================
-// SENSÖRLER
+// SENSÖRLER (ORİJİNAL OYNANIŞ)
 // ============================================================
 function getRawTilt(e) {
   const angle = (screen.orientation && typeof screen.orientation.angle === 'number')
@@ -246,10 +258,15 @@ function getRawTilt(e) {
   const normAngle = ((angle % 360) + 360) % 360;
 
   let tilt = 0;
-  if (normAngle === 90) tilt = (e.beta || 0);
-  else if (normAngle === 270) tilt = -(e.beta || 0);
-  else if (normAngle === 180) tilt = -(e.gamma || 0);
-  else tilt = (e.gamma || 0);
+  if (normAngle === 90) {
+    tilt = (e.beta || 0);
+  } else if (normAngle === 270) {
+    tilt = -(e.beta || 0);
+  } else if (normAngle === 180) {
+    tilt = -(e.gamma || 0);
+  } else {
+    tilt = (e.gamma || 0);
+  }
   return S.sensor.invert ? -tilt : tilt;
 }
 
@@ -262,7 +279,7 @@ function onOrient(e) {
   }
   const t = raw - S.sensor.zeroTilt;
   S.sensor.tilt = t;
-  const norm = Math.max(-1, Math.min(1, t / 40));
+  const norm = Math.max(-1, Math.min(1, t / 45));
   S.paddle.targetX = norm;
   S.paddle.tilt = norm;
   updateHudTilt();
@@ -270,25 +287,20 @@ function onOrient(e) {
 
 function updateHudTilt() {
   const el = document.getElementById('hudTilt');
-  if (el) {
-    el.textContent = `Eğim: ${S.sensor.tilt.toFixed(1)}° | Konum: ${S.paddle.x.toFixed(2)}`;
-  }
+  if (el) el.textContent = `Eğim: ${S.sensor.tilt.toFixed(1)}° | Δz: ${S.sensor.lastRange.toFixed(1)}`;
 }
 
 function onMotion(e) {
-  // Yalnızca Z ekseni (ileri itme) kontrol edilir; yatay eğim (X/Y) yanlışlıkla vuruş tetiklemez
-  const acc = e.acceleration && e.acceleration.z !== null
-            ? e.acceleration
-            : e.accelerationIncludingGravity;
+  const acc = e.accelerationIncludingGravity;
   if (!acc || acc.z == null) return;
 
   const now = performance.now();
   S.sensor.zSamples.push({ t: now, z: acc.z });
-  while (S.sensor.zSamples.length && now - S.sensor.zSamples[0].t > 240) {
+  while (S.sensor.zSamples.length && now - S.sensor.zSamples[0].t > 250) {
     S.sensor.zSamples.shift();
   }
 
-  if (S.sensor.zSamples.length >= 3) {
+  if (S.sensor.zSamples.length >= 4) {
     const zs = S.sensor.zSamples.map(s => s.z);
     const range = Math.max(...zs) - Math.min(...zs);
     S.sensor.lastRange = range;
@@ -298,11 +310,9 @@ function onMotion(e) {
       updateHudTilt();
     }
 
-    const threshold = (e.acceleration && e.acceleration.z !== null) ? 3.5 : 4.5;
-    if (range > threshold && S.running && S.ball.active) {
-      S.sensor.lastPower = Math.min(1.6, Math.max(0.85, range / 6));
+    if (range > 4 && S.running && S.ball.active) {
       S.sensor.zSamples.length = 0;
-      doHit(S.sensor.lastPower);
+      doHit();
     }
   }
 }
@@ -320,13 +330,10 @@ async function requestSensors() {
       if (p2 !== 'granted') throw new Error('motion-denied');
     }
   } catch (err) {
+    console.warn('Sensor permission failed:', err);
     S.useSensors = false;
+    document.getElementById('hudStatus').textContent = 'Fare/Dokunmatik';
     fallbackControls('Sensör izni reddedildi');
-    return false;
-  }
-
-  if (!('DeviceOrientationEvent' in window)) {
-    fallbackControls('Sensör bulunamadı');
     return false;
   }
 
@@ -346,7 +353,7 @@ function fallbackControls(reason) {
   document.getElementById('hudStatus').textContent = 'Fare/Dokunmatik';
   if (reason) {
     const cs = document.getElementById('calibStatus');
-    if (cs) cs.textContent = reason + ' → fare/dokunmatik aktif.';
+    if (cs) cs.textContent = reason + ' → fare/dokunmatik yedek aktif.';
   }
   if (fallbackAttached) return;
   fallbackAttached = true;
@@ -354,15 +361,11 @@ function fallbackControls(reason) {
   const move = (clientX) => {
     const r = canvas.getBoundingClientRect();
     const nx = (clientX - r.left) / r.width;
-    S.paddle.targetX = Math.max(-1, Math.min(1, nx * 2 - 1));
+    S.paddle.targetX = nx * 2 - 1;
     S.paddle.tilt = S.paddle.targetX;
-    updateHudTilt();
   };
   canvas.addEventListener('mousemove', e => move(e.clientX));
-  canvas.addEventListener('touchmove', e => {
-    if (e.cancelable) e.preventDefault();
-    move(e.touches[0].clientX);
-  }, { passive: false });
+  canvas.addEventListener('touchmove', e => { e.preventDefault(); move(e.touches[0].clientX); }, { passive:false });
 }
 
 function recalibrate() {
@@ -383,7 +386,7 @@ document.getElementById('btnInvert').addEventListener('click', () => {
   const tap = (e) => {
     if (S.running) {
       if (e.cancelable) e.preventDefault();
-      doHit(1.0);
+      doHit();
     }
   };
   canvas.addEventListener('touchstart', tap, { passive: false });
@@ -391,13 +394,15 @@ document.getElementById('btnInvert').addEventListener('click', () => {
 })();
 
 // ============================================================
-// OYUN MANTIĞI
+// OYUN MANTIĞI (ORİJİNAL OYNANIŞ VE VURUŞ MEKANİĞİ)
 // ============================================================
 function startGame() {
   if (S.running) return;
+  document.getElementById('hostScreen').classList.add('hidden');
+  document.getElementById('joinScreen').classList.add('hidden');
+  document.getElementById('p2pMenu').classList.add('hidden');
   document.getElementById('calibrationScreen').classList.add('hidden');
   document.getElementById('gameOverScreen').classList.add('hidden');
-  document.getElementById('hostScreen').classList.add('hidden');
   document.getElementById('scoreboard').classList.remove('hidden');
   document.getElementById('hud').classList.remove('hidden');
   S.running = true;
@@ -426,8 +431,8 @@ function serveBall() {
   S.ball.active = true;
   const toPlayer = Math.random() < 0.5;
   S.ball.vz = (toPlayer ? -1 : 1) * 1.4;
-  S.ball.vy = 0.32;
-  S.ball.vx = (Math.random() - 0.5) * 0.35;
+  S.ball.vy = 0.3;
+  S.ball.vx = (Math.random() - 0.5) * 0.3;
   playSound('hit');
 }
 
@@ -450,97 +455,72 @@ function updatePhysics(dt) {
     playSound('bounce');
   }
 
-  // Host (1. Oyuncu) tarafında kaçırma
   if (S.ball.z < -1.05) {
     const dx = Math.abs(S.ball.x - S.paddle.x);
-    if (dx < 0.45) toast('Geç Kaldın!', 1200);
-    else toast('Ters Taraf / Iska!', 1200);
-    playSound('miss');
+    if (dx < 0.4) toast('Geç Kaldın!', 1200);
     opponentScored();
     return;
   }
-  // Rakip (Bot veya 2. Oyuncu) tarafında kaçırma
   if (S.ball.z > 1.05) {
-    if (S.mode === 'p2p' && S.isHost && S.conn && S.conn.open) {
-      const dx = Math.abs(-S.ball.x - S.oppPaddle.x);
-      try {
-        S.conn.send({
-          type: 'guestMissed',
-          reason: dx < 0.45 ? 'Geç Kaldın!' : 'Ters Taraf / Iska!'
-        });
-      } catch(e) {}
-    }
     playerScored();
     return;
   }
 }
 
-function doHit(power = 1.0) {
+function doHit() {
   if (!S.running || !S.ball.active) return;
   const now = performance.now();
-  if (now - S.lastHit < 280) return;
+  if (now - S.lastHit < 300) return;
 
-  // Hem Host hem Guest kendi ekranında topu z < -0.35 (kendi ön tarafında) görür!
+  // Hem Host hem Guest kendi ekranında topu kendi önüne (z < -0.35) gelince vurur
   if (S.ball.z > -1.05 && S.ball.z < -0.35) {
     const dx = Math.abs(S.ball.x - S.paddle.x);
-
-    if (S.mode === 'p2p' && !S.isHost) {
-      S.lastHit = now;
-      S.paddle.swing = 1;
-      if (dx > 0.45) {
-        toast('Ters Taraf / Iska!', 1300);
-        playSound('miss');
-        vibrate([80, 40, 80]);
-      } else {
-        playSound('hit');
-        vibrate(40);
-      }
-      if (S.conn && S.conn.open) {
-        try {
-          S.conn.send({
-            type: 'guestHit',
-            localX: S.paddle.x,
-            localTilt: S.paddle.tilt,
-            power: power
-          });
-        } catch(e) {}
-      }
-      return;
-    }
-
-    // Host veya Tek Oyunculu
     if (dx > 0.45) {
       toast('Ters Taraf / Iska!', 1400);
       playSound('miss');
       vibrate([80, 40, 80]);
-      opponentScored();
+      if (S.mode === 'p2p' && !S.isHost) {
+        sendP2P({ type: 'guestMiss' });
+      } else {
+        opponentScored();
+      }
       return;
     }
+
     S.lastHit = now;
-    applyHit(S.paddle.tilt, power);
     playSound('hit');
     vibrate(40);
     S.paddle.swing = 1;
+
+    if (S.mode === 'p2p' && !S.isHost) {
+      sendP2P({
+        type: 'guestHit',
+        localX: S.paddle.x,
+        localTilt: S.paddle.tilt
+      });
+    } else {
+      applyHit(S.paddle.tilt);
+    }
   }
 }
 
-function applyHit(tilt, power = 1.0) {
-  S.ball.vz = (1.55 + Math.abs(tilt) * 0.45) * power;
-  S.ball.vx = tilt * 0.95;
-  S.ball.vy = 0.42 + Math.abs(tilt) * 0.12;
+function applyHit(tilt) {
+  S.ball.vz = 1.7 + Math.abs(tilt) * 0.5;
+  S.ball.vx = tilt * 0.9;
+  S.ball.vy = 0.45;
 }
 
 function updateBot(dt) {
   if (!S.ball.active) return;
   const target = S.ball.x * 0.85;
-  S.oppPaddle.x += (target - S.oppPaddle.x) * 3.2 * dt;
+  S.oppPaddle.x += (target - S.oppPaddle.x) * 3 * dt;
 
   if (S.ball.vz > 0 && S.ball.z > 0.45 && S.ball.z < 0.95) {
     const dx = Math.abs(S.ball.x - S.oppPaddle.x);
     if (dx < 0.45) {
       S.ball.vz = -1.5 - Math.random() * 0.4;
-      S.ball.vx = (Math.random() - 0.5) * 0.85;
-      S.ball.vy = 0.35;
+      S.ball.vx = (Math.random() - 0.5) * 0.8;
+      S.ball.vy = 0.3;
       S.oppPaddle.swing = 1;
       playSound('bounce');
     }
@@ -570,7 +550,6 @@ function updateScoreUI() {
 
 function endGame(winner) {
   S.running = false;
-  S.ball.active = false;
   const t = document.getElementById('winnerText');
   if (S.mode === 'p2p') {
     const meWon = (S.isHost && winner === 'p1') || (!S.isHost && winner === 'p2');
@@ -582,13 +561,13 @@ function endGame(winner) {
   document.getElementById('scoreboard').classList.add('hidden');
   document.getElementById('hud').classList.add('hidden');
 
-  if (S.mode === 'p2p' && S.isHost && S.conn && S.conn.open) {
-    try { S.conn.send({ type: 'gameOver', winner }); } catch(e){}
+  if (S.mode === 'p2p' && S.isHost) {
+    sendP2P({ type: 'gameOver', winner });
   }
 }
 
 // ============================================================
-// ÇİZİM (2.5D PERSPEKTİF)
+// ÇİZİM
 // ============================================================
 function draw() {
   ctx.clearRect(0, 0, W, H);
@@ -636,7 +615,6 @@ function draw() {
   ctx.fillRect(cx - fileHW - 2, fileY - 8, 4, 16);
   ctx.fillRect(cx + fileHW - 2, fileY - 8, 4, 16);
 
-  // Vuruş penceresi (artık hem Host hem Guest için kendi tarafında: z < -0.35)
   const inHitWindow = S.ball.active && S.ball.z > -1.05 && S.ball.z < -0.35;
   if (inHitWindow) {
     const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 100);
@@ -650,7 +628,7 @@ function draw() {
   }
 
   if (S.ball.active) {
-    const tz = Math.max(0, Math.min(1, (S.ball.z + 1) / 2));
+    const tz = (S.ball.z + 1) / 2;
     const shadowY = nearY + (farY - nearY) * tz;
     const shadowX = cx + S.ball.x * (nearHW + (farHW - nearHW) * tz);
     ctx.fillStyle = 'rgba(0,0,0,0.35)';
@@ -760,29 +738,24 @@ function loop(t) {
     } else if (S.mode === 'p2p') {
       if (S.isHost) {
         updatePhysics(dt);
-        if (t - S.lastSend > 45 && S.conn && S.conn.open) {
+        if (t - S.lastSend > 45) {
           S.lastSend = t;
-          try {
-            S.conn.send({
-              type: 'state',
-              ball: { ...S.ball },
-              score: { ...S.score },
-              oppX: -S.paddle.x,
-              oppSwing: S.paddle.swing
-            });
-          } catch(e) {}
+          sendP2P({
+            type: 'state',
+            ball: { ...S.ball },
+            score: { ...S.score },
+            oppX: -S.paddle.x,
+            oppSwing: S.paddle.swing
+          });
         }
       } else {
-        // Guest kendi raket konumunu sürekli Host'a bildirir (silüet hareketi için)
-        if (t - S.lastSend > 50 && S.conn && S.conn.open) {
+        if (t - S.lastSend > 50) {
           S.lastSend = t;
-          try {
-            S.conn.send({
-              type: 'guestMove',
-              localX: S.paddle.x,
-              localSwing: S.paddle.swing
-            });
-          } catch(e) {}
+          sendP2P({
+            type: 'guestPos',
+            localX: S.paddle.x,
+            localSwing: S.paddle.swing
+          });
         }
       }
     }
@@ -794,26 +767,42 @@ function loop(t) {
 }
 
 // ============================================================
-// P2P — ODA KUR (DÜZELTİLMİŞ EL SIKIŞMA)
+// P2P YARDIMCILAR (GÜVENİLİR EL SIKIŞMA)
 // ============================================================
-function moveHostToCalibration() {
-  if (S.hostTransitioned) return;
-  S.hostTransitioned = true;
-  document.getElementById('hostScreen').classList.add('hidden');
-  toast('Rakip bağlandı!', 1200);
-  showCalibration('2. Oyuncu bağlandı! Hazırlan...');
+function sendP2P(payload) {
+  if (!S.conn) return;
+  try {
+    if (S.conn.open || (S.conn.dataChannel && S.conn.dataChannel.readyState === 'open')) {
+      S.conn.send(payload);
+    }
+  } catch (e) {}
 }
 
+function enterP2PCalibration(msg) {
+  if (S.p2pReady) return;
+  S.p2pReady = true;
+  clearInterval(S.helloTimer);
+  document.getElementById('hostScreen').classList.add('hidden');
+  document.getElementById('joinScreen').classList.add('hidden');
+  document.getElementById('p2pMenu').classList.add('hidden');
+  toast(msg, 1200);
+  showCalibration(msg);
+}
+
+// ============================================================
+// P2P — ODA KUR (1. OYUNCU / HOST)
+// ============================================================
 function createRoom() {
   document.getElementById('p2pMenu').classList.add('hidden');
   document.getElementById('hostScreen').classList.remove('hidden');
   document.getElementById('hostStatus').textContent = 'Oda hazırlanıyor...';
   document.getElementById('qr-container').innerHTML = '';
 
+  clearInterval(S.helloTimer);
   if (S.peer) { try { S.peer.destroy(); } catch(e){} }
-  S.peer = new Peer(null, { debug: 0 });
+  S.peer = new Peer(null, PEER_CONFIG);
   S.isHost = true;
-  S.hostTransitioned = false;
+  S.p2pReady = false;
   S.mode = 'p2p';
   S.role = 'host';
   S.useSensors = true;
@@ -837,38 +826,20 @@ function createRoom() {
 
   S.peer.on('connection', (conn) => {
     S.conn = conn;
-    document.getElementById('hostStatus').textContent = 'Rakip bağlanıyor...';
+    document.getElementById('hostStatus').textContent = '2. Oyuncu bağlanıyor...';
 
-    const handleConnected = () => {
-      moveHostToCalibration();
-      try { conn.send({ type: 'welcome' }); } catch(e) {}
+    const onHostConnReady = () => {
+      sendP2P({ type: 'ack' });
+      enterP2PCalibration('2. Oyuncu bağlandı!');
     };
 
-    // Hem open event'i hem ilk gelen paket hem de periyodik kontrol ile garanti altına al
-    if (conn.open) {
-      handleConnected();
-    } else {
-      conn.on('open', handleConnected);
-      const checkTimer = setInterval(() => {
-        if (!S.conn || S.hostTransitioned) {
-          clearInterval(checkTimer);
-          return;
-        }
-        if (conn.open || (conn.dataChannel && conn.dataChannel.readyState === 'open')) {
-          clearInterval(checkTimer);
-          handleConnected();
-        }
-      }, 250);
-    }
-
+    if (conn.open) onHostConnReady();
+    conn.on('open', onHostConnReady);
     conn.on('data', (msg) => {
-      // Guest'ten herhangi bir veri gelirse bağlantı kesinlikle açıktır
-      if (!S.hostTransitioned) handleConnected();
+      if (!S.p2pReady) onHostConnReady();
       onP2PData(msg);
     });
-
     conn.on('close', () => { toast('Bağlantı kesildi', 1500); });
-    conn.on('error', (e) => { document.getElementById('hostStatus').textContent = 'Bağlantı hatası: ' + e.message; });
   });
 
   S.peer.on('error', (err) => {
@@ -877,61 +848,78 @@ function createRoom() {
 }
 
 // ============================================================
-// P2P — ODAYA KATIL
+// P2P — ODAYA KATIL (2. OYUNCU / GUEST)
 // ============================================================
 function joinRoom(roomId) {
   document.getElementById('joinScreen').classList.add('hidden');
   document.getElementById('p2pMenu').classList.add('hidden');
-  document.getElementById('statusText').textContent = 'Bağlanıyor...';
+  document.getElementById('statusText').textContent = 'Odaya bağlanılıyor...';
+  document.getElementById('p2pMenu').classList.remove('hidden');
 
+  clearInterval(S.helloTimer);
   if (S.peer) { try { S.peer.destroy(); } catch(e){} }
-  S.peer = new Peer(null, { debug: 0 });
+  S.peer = new Peer(null, PEER_CONFIG);
   S.isHost = false;
+  S.p2pReady = false;
   S.mode = 'p2p';
   S.role = 'guest';
   S.useSensors = true;
 
   S.peer.on('open', () => {
     S.conn = S.peer.connect(roomId, { reliable: true });
-    let joined = false;
 
-    const onOpen = () => {
-      if (joined) return;
-      joined = true;
-      // Host'un bağlantı açılışını kaçırmaması için hemen hello paketi gönder
-      try { S.conn.send({ type: 'hello' }); } catch(e) {}
-      toast('Bağlandı!', 1000);
-      showCalibration('Odaya bağlandın!');
+    const startHandshake = () => {
+      // Host'tan 'ack' gelene kadar her 300ms'de 'hello' gönder
+      sendP2P({ type: 'hello' });
+      clearInterval(S.helloTimer);
+      S.helloTimer = setInterval(() => {
+        if (S.p2pReady) {
+          clearInterval(S.helloTimer);
+          return;
+        }
+        sendP2P({ type: 'hello' });
+      }, 300);
     };
 
-    if (S.conn.open) onOpen();
-    else S.conn.on('open', onOpen);
+    if (S.conn.open) startHandshake();
+    S.conn.on('open', startHandshake);
 
     S.conn.on('data', (msg) => {
-      if (!joined) onOpen();
+      if (!S.p2pReady) {
+        enterP2PCalibration('Odaya bağlandın!');
+      }
       onP2PData(msg);
     });
-    S.conn.on('error', (e) => toast('Bağlantı hatası: ' + e.message, 2000));
+
+    S.conn.on('error', (e) => {
+      document.getElementById('statusText').textContent = 'Bağlantı hatası: ' + e.message;
+    });
   });
 
   S.peer.on('error', (err) => {
-    toast('Hata: ' + err.message, 2500);
-    document.getElementById('scanStatus').textContent = 'Hata: ' + err.message;
+    clearInterval(S.helloTimer);
+    toast('Oda bulunamadı: ' + err.message, 2500);
+    document.getElementById('statusText').textContent = 'Hata: ' + err.message;
+    document.getElementById('p2pMenu').classList.add('hidden');
     document.getElementById('joinScreen').classList.remove('hidden');
   });
 }
 
 // ============================================================
-// P2P — MESAJ İŞLEME VE KOORDİNAT AYNALAMA
+// P2P — MESAJ İŞLEME (KOORDİNAT AYNALAMALI)
 // ============================================================
 function onP2PData(msg) {
   if (!msg || !msg.type) return;
 
   if (msg.type === 'hello' && S.isHost) {
-    moveHostToCalibration();
+    sendP2P({ type: 'ack' });
+    enterP2PCalibration('2. Oyuncu bağlandı!');
+  }
+  else if (msg.type === 'ack' && !S.isHost) {
+    enterP2PCalibration('Odaya bağlandın!');
   }
   else if (msg.type === 'state' && !S.isHost) {
-    // KOORDİNAT AYNALAMA: Guest kendi perspektifinden sağ-sol (-x) ve derinlik (-z) terslenmiş görür, yükseklik (y) korunur
+    // Guest tarafı kendi bakış açısına göre sağ-sol (-x) ve derinlik (-z) aynalı görür
     S.ball.x = -msg.ball.x;
     S.ball.y = msg.ball.y;
     S.ball.z = -msg.ball.z;
@@ -942,34 +930,31 @@ function onP2PData(msg) {
     S.oppPaddle.swing = msg.oppSwing;
     updateScoreUI();
   }
-  else if (msg.type === 'guestMove' && S.isHost) {
+  else if (msg.type === 'guestPos' && S.isHost) {
     S.oppPaddle.x = -msg.localX;
     S.oppPaddle.swing = msg.localSwing;
   }
   else if (msg.type === 'guestHit' && S.isHost) {
     const worldX = -msg.localX;
     const worldTilt = -msg.localTilt;
-    const power = msg.power || 1.0;
     if (S.ball.z > 0.3 && S.ball.z < 1.05) {
       const dx = Math.abs(S.ball.x - worldX);
       if (dx > 0.5) {
-        toast('Rakip ıskaladı!', 1200);
+        toast('Rakip ters taraftan vurdu!', 1200);
         playerScored();
         return;
       }
-      applyHit(worldTilt, power);
+      applyHit(worldTilt);
       S.ball.vz = -Math.abs(S.ball.vz);
       S.oppPaddle.swing = 1;
       playSound('hit');
     }
   }
-  else if (msg.type === 'guestMissed' && !S.isHost) {
-    toast(msg.reason || 'Iska!', 1300);
-    playSound('miss');
+  else if (msg.type === 'guestMiss' && S.isHost) {
+    playerScored();
   }
   else if (msg.type === 'startGame') {
     if (!S.running) {
-      document.getElementById('calibrationScreen').classList.add('hidden');
       startGame();
     }
   }
@@ -1065,11 +1050,12 @@ document.getElementById('btnStartGame').onclick = async () => {
       fallbackControls();
     }
   } catch (e) {
+    console.warn('Start error:', e);
     fallbackControls();
   }
 
-  if (S.mode === 'p2p' && S.conn && S.conn.open) {
-    try { S.conn.send({ type: 'startGame' }); } catch(e) {}
+  if (S.mode === 'p2p') {
+    sendP2P({ type: 'startGame' });
   }
 
   document.getElementById('calibStatus').textContent = 'Başlıyor...';
@@ -1123,6 +1109,7 @@ document.getElementById('btnJoinRoom').onclick = () => {
 };
 
 document.getElementById('btnBackFromP2P').onclick = () => {
+  clearInterval(S.helloTimer);
   document.getElementById('p2pMenu').classList.add('hidden');
   document.getElementById('mainMenu').classList.remove('hidden');
 };
@@ -1134,6 +1121,7 @@ document.getElementById('btnBackFromJoin').onclick = () => {
 };
 
 document.getElementById('btnCancelHost').onclick = () => {
+  clearInterval(S.helloTimer);
   if (S.peer) { try { S.peer.destroy(); } catch(e){} S.peer = null; }
   document.getElementById('hostScreen').classList.add('hidden');
   document.getElementById('p2pMenu').classList.remove('hidden');
@@ -1148,13 +1136,14 @@ document.getElementById('btnManualJoin').onclick = () => {
 
 document.getElementById('btnRestart').onclick = () => {
   document.getElementById('gameOverScreen').classList.add('hidden');
-  if (S.mode === 'p2p' && S.conn && S.conn.open) {
-    try { S.conn.send({ type: 'rematch' }); } catch(e) {}
+  if (S.mode === 'p2p') {
+    sendP2P({ type: 'rematch' });
   }
   startGame();
 };
 
 document.getElementById('btnMainMenu').onclick = () => {
+  clearInterval(S.helloTimer);
   if (S.conn) { try { S.conn.close(); } catch(e){} S.conn = null; }
   if (S.peer) { try { S.peer.destroy(); } catch(e){} S.peer = null; }
   S.running = false;
@@ -1164,6 +1153,7 @@ document.getElementById('btnMainMenu').onclick = () => {
   showMenu();
 };
 
+// URL ?room= → otomatik katıl
 (function autoJoinFromUrl() {
   const p = new URLSearchParams(location.search);
   const room = p.get('room');

@@ -1,23 +1,36 @@
 {
+  "id": "./",
   "name": "Masa Tenisi PWA",
   "short_name": "PingPong",
-  "description": "Sensör kontrollü, P2P masa tenisi oyunu",
+  "description": "Jiroskop ve ivmeölçer sensör kontrollü, sunucusuz P2P masa tenisi oyunu",
+  "lang": "tr",
+  "dir": "ltr",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "display_override": ["fullscreen", "standalone"],
   "orientation": "landscape",
   "background_color": "#1a1a2e",
   "theme_color": "#16213e",
+  "categories": ["games", "sports"],
   "icons": [
     {
       "src": "./icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "./icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

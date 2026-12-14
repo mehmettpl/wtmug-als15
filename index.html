@@ -174,13 +174,10 @@ const S = {
   lastHit: 0,
   lastSend: 0,
   toastTimer: null,
-  startRequested: false     // Oyun başlatma sinyali gönderildi mi
 };
 
-// Sensör dinleyicileri sadece bir kez eklenmeli
-let sensorListenersAttached = false;
-// Fare/dokunmatik yedek dinleyicileri sadece bir kez
-let pointerControlsAttached = false;
+// Fallback kontroller bir kez eklenmeli
+let fallbackAttached = false;
 
 // ============================================================
 // SES
@@ -190,9 +187,7 @@ function initAudio() {
   try {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === 'suspended') audioCtx.resume();
-  } catch (e) {
-    console.warn('Audio init failed:', e);
-  }
+  } catch (e) {}
 }
 function playSound(type) {
   if (!audioCtx) return;
@@ -326,14 +321,12 @@ async function requestSensors() {
     console.warn('Sensor permission failed:', err);
     S.useSensors = false;
     document.getElementById('hudStatus').textContent = 'Fare/Dokunmatik';
+    fallbackControls('Sensör izni reddedildi');
     return false;
   }
 
-  if (!sensorListenersAttached) {
-    window.addEventListener('deviceorientation', onOrient);
-    window.addEventListener('devicemotion', onMotion);
-    sensorListenersAttached = true;
-  }
+  window.addEventListener('deviceorientation', onOrient);
+  window.addEventListener('devicemotion', onMotion);
   S.sensor.active = true;
   S.useSensors = true;
   S.sensor.calibrated = false;
@@ -342,10 +335,17 @@ async function requestSensors() {
   return true;
 }
 
-// Fare/dokunmatik yedek — her zaman eklenir, sensör çalışırsa beraber kullanılır
-function attachPointerControls() {
-  if (pointerControlsAttached) return;
-  pointerControlsAttached = true;
+function fallbackControls(reason) {
+  S.useSensors = false;
+  S.sensor.active = false;
+  document.getElementById('hudStatus').textContent = 'Fare/Dokunmatik';
+  if (reason) {
+    const cs = document.getElementById('calibStatus');
+    if (cs) cs.textContent = reason + ' → fare/dokunmatik yedek aktif.';
+  }
+  if (fallbackAttached) return;
+  fallbackAttached = true;
+
   const move = (clientX) => {
     const r = canvas.getBoundingClientRect();
     const nx = (clientX - r.left) / r.width;
@@ -386,6 +386,7 @@ document.getElementById('btnInvert').addEventListener('click', () => {
 // OYUN MANTIĞI
 // ============================================================
 function startGame() {
+  if (S.running) return;   // <-- Çift başlatma koruması
   document.getElementById('calibrationScreen').classList.add('hidden');
   document.getElementById('gameOverScreen').classList.add('hidden');
   document.getElementById('scoreboard').classList.remove('hidden');
@@ -545,7 +546,7 @@ function endGame(winner) {
   document.getElementById('hud').classList.add('hidden');
 
   if (S.mode === 'p2p' && S.isHost && S.conn && S.conn.open) {
-    S.conn.send({ type: 'gameOver', winner });
+    try { S.conn.send({ type: 'gameOver', winner }); } catch(e){}
   }
 }
 
@@ -723,13 +724,15 @@ function loop(t) {
         updatePhysics(dt);
         if (t - S.lastSend > 50 && S.conn && S.conn.open) {
           S.lastSend = t;
-          S.conn.send({
-            type: 'state',
-            ball: { ...S.ball },
-            score: { ...S.score },
-            oppX: -S.paddle.x,
-            oppSwing: S.paddle.swing
-          });
+          try {
+            S.conn.send({
+              type: 'state',
+              ball: { ...S.ball },
+              score: { ...S.score },
+              oppX: -S.paddle.x,
+              oppSwing: S.paddle.swing
+            });
+          } catch(e) {}
         }
       }
     }
@@ -741,31 +744,7 @@ function loop(t) {
 }
 
 // ============================================================
-// SENKRONİZE OYUN BAŞLATMA (YENİ)
-// ============================================================
-async function startGameWithSync(isInitiator) {
-  if (S.running) return;
-  S.startRequested = true;
-
-  // 1) Yedek kontrolü ekle (mouse/touch)
-  attachPointerControls();
-
-  // 2) Sensörleri iste (izin gerekirse dialog çıkar)
-  if (!S.sensor.active) {
-    await requestSensors();
-  }
-
-  // 3) Sinyal gönder (sadece initiator gönderir)
-  if (isInitiator && S.mode === 'p2p' && S.conn && S.conn.open) {
-    try { S.conn.send({ type: 'startGame' }); } catch(e) {}
-  }
-
-  // 4) Yerel olarak başlat
-  startGame();
-}
-
-// ============================================================
-// P2P
+// P2P — ODA KUR
 // ============================================================
 function createRoom() {
   document.getElementById('p2pMenu').classList.add('hidden');
@@ -778,8 +757,7 @@ function createRoom() {
   S.isHost = true;
   S.mode = 'p2p';
   S.role = 'host';
-  S.startRequested = false;
-  S.useSensors = true;
+  S.useSensors = true;   // <-- P2P'de sensör aktif
 
   S.peer.on('open', (id) => {
     document.getElementById('hostStatus').textContent = 'Oda hazır! Kod: ' + id;
@@ -793,7 +771,7 @@ function createRoom() {
         correctLevel: QRCode.CorrectLevel.M
       });
     } catch (e) {
-      qrEl.innerHTML = '<div style="color:#000;font-size:12px;padding:8px;word-break:break-all;">ID: '+id+'</div>';
+      qrEl.innerHTML = '<div style="color:#000;font-size:12px;padding:8px;word-break:break-all;">ID: ' + id + '</div>';
     }
     if (navigator.clipboard) navigator.clipboard.writeText(id).catch(() => {});
   });
@@ -816,6 +794,9 @@ function createRoom() {
   });
 }
 
+// ============================================================
+// P2P — ODAYA KATIL
+// ============================================================
 function joinRoom(roomId) {
   document.getElementById('joinScreen').classList.add('hidden');
   document.getElementById('p2pMenu').classList.add('hidden');
@@ -826,8 +807,7 @@ function joinRoom(roomId) {
   S.isHost = false;
   S.mode = 'p2p';
   S.role = 'guest';
-  S.startRequested = false;
-  S.useSensors = true;
+  S.useSensors = true;   // <-- P2P'de sensör aktif
 
   S.peer.on('open', () => {
     S.conn = S.peer.connect(roomId, { reliable: true });
@@ -848,6 +828,9 @@ function joinRoom(roomId) {
   });
 }
 
+// ============================================================
+// P2P — MESAJ İŞLEME
+// ============================================================
 function onP2PData(msg) {
   if (!msg || !msg.type) return;
 
@@ -878,3 +861,245 @@ function onP2PData(msg) {
       playSound('hit');
     }
   }
+  else if (msg.type === 'startGame') {
+    // Karşı taraf oyunu başlattı → biz de başla
+    if (!S.running) {
+      document.getElementById('calibrationScreen').classList.add('hidden');
+      startGame();
+    }
+  }
+  else if (msg.type === 'gameOver' && !S.isHost) {
+    endGame(msg.winner);
+  }
+  else if (msg.type === 'rematch') {
+    if (!S.isHost) {
+      document.getElementById('gameOverScreen').classList.add('hidden');
+      startGame();
+    }
+  }
+}
+
+// ============================================================
+// QR OKUMA
+// ============================================================
+let scanning = false;
+let scanRAF = 0;
+
+function startScan() {
+  const video = document.getElementById('scan-video');
+  const off = document.createElement('canvas');
+  const offCtx = off.getContext('2d');
+  scanning = true;
+
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+    .then(stream => {
+      video.srcObject = stream;
+      video.play();
+      document.getElementById('scanStatus').textContent = 'QR kod aranıyor...';
+      scanRAF = requestAnimationFrame(scanFrame);
+    })
+    .catch(err => {
+      document.getElementById('scanStatus').textContent =
+        'Kamera açılamadı (' + err.message + '). Oda kodunu elle girin.';
+    });
+
+  function scanFrame() {
+    if (!scanning) return;
+    if (video.readyState === video.HAVE_ENOUGH_DATA) {
+      off.width = video.videoWidth;
+      off.height = video.videoHeight;
+      offCtx.drawImage(video, 0, 0);
+      try {
+        const img = offCtx.getImageData(0, 0, off.width, off.height);
+        const code = jsQR(img.data, img.width, img.height);
+        if (code && code.data) {
+          scanning = false;
+          stopScan();
+          joinRoom(code.data.trim());
+          return;
+        }
+      } catch(e) {}
+    }
+    scanRAF = requestAnimationFrame(scanFrame);
+  }
+}
+
+function stopScan() {
+  scanning = false;
+  cancelAnimationFrame(scanRAF);
+  const v = document.getElementById('scan-video');
+  if (v.srcObject) {
+    v.srcObject.getTracks().forEach(t => t.stop());
+    v.srcObject = null;
+  }
+}
+
+// ============================================================
+// KALİBRASYON
+// ============================================================
+function showCalibration(message) {
+  document.getElementById('calibrationScreen').classList.remove('hidden');
+  document.getElementById('calibStatus').textContent = message || '';
+  document.getElementById('calibTitle').textContent = 'Hazır mısın?';
+
+  const btn = document.getElementById('btnStartGame');
+  btn.disabled = false;
+  if (S.useSensors) btn.textContent = 'Sensörü Kalibre Et ve Başla';
+  else btn.textContent = 'Oyunu Başlat';
+}
+
+document.getElementById('btnStartGame').onclick = async () => {
+  initAudio();
+  const btn = document.getElementById('btnStartGame');
+  btn.disabled = true;
+  btn.textContent = 'Hazırlanıyor...';
+
+  try {
+    if (S.useSensors) {
+      await requestSensors();
+    }
+    // Sensör çalışmadıysa fare/dokunmatik yedeği de ekle
+    if (!S.sensor.active) {
+      fallbackControls();
+    }
+  } catch (e) {
+    console.warn('Start error:', e);
+    fallbackControls();
+  }
+
+  // P2P ise karşı tarafa da "başla" sinyali gönder
+  if (S.mode === 'p2p' && S.conn && S.conn.open) {
+    try { S.conn.send({ type: 'startGame' }); } catch(e) {}
+  }
+
+  document.getElementById('calibStatus').textContent = 'Başlıyor...';
+  setTimeout(() => {
+    btn.disabled = false;
+    startGame();
+  }, 400);
+};
+
+// ============================================================
+// UI BAĞLANTILARI
+// ============================================================
+function showMenu() {
+  document.querySelectorAll('.overlay').forEach(el => el.classList.add('hidden'));
+  document.getElementById('mainMenu').classList.remove('hidden');
+  stopScan();
+}
+
+document.getElementById('btnDesktop').onclick = () => {
+  initAudio();
+  S.mode = 'single';
+  S.isHost = true;
+  S.useSensors = false;
+  document.getElementById('mainMenu').classList.add('hidden');
+  fallbackControls();
+  showCalibration('Bilgisayar modu — fare ile kontrol');
+};
+
+document.getElementById('btnMobile').onclick = () => {
+  initAudio();
+  S.mode = 'single';
+  S.isHost = true;
+  S.useSensors = true;
+  document.getElementById('mainMenu').classList.add('hidden');
+  showCalibration('Telefon modu — sensör izni istenecek');
+};
+
+document.getElementById('btnP2P').onclick = () => {
+  initAudio();
+  S.mode = 'p2p';
+  document.getElementById('mainMenu').classList.add('hidden');
+  document.getElementById('p2pMenu').classList.remove('hidden');
+};
+
+document.getElementById('btnCreateRoom').onclick = () => createRoom();
+
+document.getElementById('btnJoinRoom').onclick = () => {
+  document.getElementById('p2pMenu').classList.add('hidden');
+  document.getElementById('joinScreen').classList.remove('hidden');
+  startScan();
+};
+
+document.getElementById('btnBackFromP2P').onclick = () => {
+  document.getElementById('p2pMenu').classList.add('hidden');
+  document.getElementById('mainMenu').classList.remove('hidden');
+};
+
+document.getElementById('btnBackFromJoin').onclick = () => {
+  stopScan();
+  document.getElementById('joinScreen').classList.add('hidden');
+  document.getElementById('p2pMenu').classList.remove('hidden');
+};
+
+document.getElementById('btnCancelHost').onclick = () => {
+  if (S.peer) { try { S.peer.destroy(); } catch(e){} S.peer = null; }
+  document.getElementById('hostScreen').classList.add('hidden');
+  document.getElementById('p2pMenu').classList.remove('hidden');
+};
+
+document.getElementById('btnManualJoin').onclick = () => {
+  const id = document.getElementById('manualRoom').value.trim();
+  if (id.length < 5) { toast('Geçerli bir oda kodu girin', 1200); return; }
+  stopScan();
+  joinRoom(id);
+};
+
+document.getElementById('btnRestart').onclick = () => {
+  document.getElementById('gameOverScreen').classList.add('hidden');
+  if (S.mode === 'p2p' && S.isHost && S.conn && S.conn.open) {
+    try { S.conn.send({ type: 'rematch' }); } catch(e) {}
+  }
+  startGame();
+};
+
+document.getElementById('btnMainMenu').onclick = () => {
+  if (S.conn) { try { S.conn.close(); } catch(e){} S.conn = null; }
+  if (S.peer) { try { S.peer.destroy(); } catch(e){} S.peer = null; }
+  S.running = false;
+  S.ball.active = false;
+  document.getElementById('scoreboard').classList.add('hidden');
+  document.getElementById('hud').classList.add('hidden');
+  showMenu();
+};
+
+// URL ?room= → otomatik katıl
+(function autoJoinFromUrl() {
+  const p = new URLSearchParams(location.search);
+  const room = p.get('room');
+  if (room) {
+    initAudio();
+    S.mode = 'p2p';
+    document.getElementById('mainMenu').classList.add('hidden');
+    joinRoom(room);
+  }
+})();
+
+// ============================================================
+// RESIZE + SERVICE WORKER + START
+// ============================================================
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = window.innerWidth * dpr;
+  canvas.height = window.innerHeight * dpr;
+  canvas.style.width = window.innerWidth + 'px';
+  canvas.style.height = window.innerHeight + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  W = window.innerWidth;
+  H = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 250));
+resize();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
